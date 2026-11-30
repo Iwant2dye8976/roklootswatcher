@@ -96,6 +96,9 @@ pub fn reconcile_sync_worker_config(
 
     if rotated_tokens.is_some() || worker_last_sync.is_some() {
         if let Ok(mut cfg) = config_mutex.lock() {
+            if !cfg.cloud_auth.is_logged_in() {
+                return;
+            }
             let mut changed = false;
             if let Some((acc, ref_tok)) = rotated_tokens {
                 cfg.cloud_auth.access_token = Some(acc);
@@ -2084,6 +2087,12 @@ pub fn start_google_login(app: AppHandle, state: State<'_, TauriAppState>) -> Re
 
 #[tauri::command]
 pub fn cloud_logout(app: AppHandle, state: State<'_, TauriAppState>) -> Result<(), String> {
+    if let Ok(mut s) = state.sync_worker.state.write() {
+        s.new_tokens = None;
+        s.last_sync_time = None;
+        s.last_error = None;
+        s.retry_in_secs = None;
+    }
     let auth_clone = {
         let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
         cfg.cloud_auth.logout();

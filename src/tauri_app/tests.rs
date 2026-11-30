@@ -664,5 +664,29 @@ fn test_tray_menu_labels_state_and_localization() {
     assert_eq!(toggle_en_paused, "Resume Watching");
 }
 
+#[test]
+fn test_reconcile_sync_worker_config_does_not_resurrect_logged_out_tokens() {
+    let (tx, _rx) = std::sync::mpsc::channel();
+    let state = std::sync::Arc::new(std::sync::RwLock::new(crate::cloud_sync::SyncWorkerState::default()));
+    if let Ok(mut s) = state.write() {
+        s.new_tokens = Some(("stale_acc".to_string(), "stale_ref".to_string()));
+        s.last_sync_time = Some("2026-12-01T00:00:00Z".to_string());
+    }
+    let handle = crate::cloud_sync::SyncWorkerHandle { tx, state };
+
+    let mut cfg = crate::model::AppConfig::default();
+    cfg.cloud_auth.logout();
+    let config_mutex = std::sync::Mutex::new(cfg);
+
+    reconcile_sync_worker_config(&handle, &config_mutex);
+
+    let guard = config_mutex.lock().unwrap();
+    assert!(!guard.cloud_auth.is_logged_in());
+    assert!(guard.cloud_auth.access_token.is_none());
+    assert!(guard.cloud_auth.refresh_token.is_none());
+    assert!(guard.cloud_auth.last_synced.is_none());
+}
+
+
 
 

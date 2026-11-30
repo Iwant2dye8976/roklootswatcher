@@ -1345,6 +1345,8 @@ fn run_sync_worker_loop(
                     if let Ok(mut s) = state.write() {
                         s.last_error = None;
                         s.retry_in_secs = None;
+                        s.new_tokens = None;
+                        s.last_sync_time = None;
                     }
                 }
                 config = new_cfg;
@@ -2475,10 +2477,11 @@ mod tests {
         assert_eq!(worker.state.read().unwrap().pending_records_count, 0);
         assert!(worker.state.read().unwrap().last_error.is_none());
 
-        // Test logout resets backoff and last_error
+        // Test logout resets backoff, last_error, new_tokens, and last_sync_time
         if let Ok(mut s) = worker.state.write() {
             s.last_error = Some("Lỗi tạm thời".to_string());
             s.retry_in_secs = Some(30);
+            s.new_tokens = Some(("old_acc".to_string(), "old_ref".to_string()));
         }
         let logout_cfg = crate::model::CloudAuthConfig::default();
         worker.tx.send(SyncCommand::UpdateConfig(logout_cfg)).unwrap();
@@ -2489,8 +2492,12 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        assert!(worker.state.read().unwrap().last_error.is_none());
-        assert!(worker.state.read().unwrap().retry_in_secs.is_none());
+        let st = worker.state.read().unwrap();
+        assert!(st.last_error.is_none());
+        assert!(st.retry_in_secs.is_none());
+        assert!(st.new_tokens.is_none());
+        assert!(st.last_sync_time.is_none());
+        drop(st);
 
         let (ack_tx, ack_rx) = std::sync::mpsc::channel();
         worker.tx.send(SyncCommand::Shutdown(ack_tx)).unwrap();

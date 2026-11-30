@@ -173,7 +173,6 @@ pub mod windows {
             let event_wide = to_wide_null(event_name_str);
             let event = OpenEventW(EVENT_MODIFY_STATE, 0, event_wide.as_ptr());
             if event != 0 {
-                AllowSetForegroundWindow(0xFFFFFFFF);
                 SetEvent(event);
                 CloseHandle(event);
                 true
@@ -184,7 +183,7 @@ pub mod windows {
     }
 
     pub fn activate_existing_window() -> bool {
-        let title = to_wide_null("Rise of Kingdoms Loots Watcher");
+        let title = to_wide_null("Rise of Kingdoms - Loots Watcher");
 
         unsafe {
             let mut hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
@@ -202,7 +201,9 @@ pub mod windows {
                     let len = GetWindowTextW(h, buf.as_mut_ptr(), buf.len() as i32);
                     if len > 0 {
                         let text = String::from_utf16_lossy(&buf[..len as usize]);
-                        if text.contains("Rise of Kingdoms") && text.contains("Loot Watcher") {
+                        if text.contains("Rise of Kingdoms")
+                            && (text.contains("Loots Watcher") || text.contains("Loot Watcher"))
+                        {
                             data.found = h;
                             return 0;
                         }

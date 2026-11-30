@@ -44,7 +44,7 @@ jobs:
           ROK_SUPABASE_URL: ${{ vars.ROK_SUPABASE_URL }}
           ROK_SUPABASE_ANON_KEY: ${{ vars.ROK_SUPABASE_ANON_KEY }}
         run: |
-          cargo build --release
+          cargo build --release --locked
 
       - name: Prepare Release Artifacts
         id: prepare_artifacts
