@@ -1464,13 +1464,7 @@ export const SettingsView: React.FC = () => {
           <div className="p-4 border-t border-binance-hairline">
         <div className="p-4 rounded-lg bg-binance-card border border-binance-hairline space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-binance-hairline pb-2">
-            <div className="flex items-center gap-2">
-              <Sliders className="w-4 h-4 text-binance-yellow" />
-              <h3 className="text-xs font-semibold uppercase font-mono text-binance-body">
-                {t("settingsOverlayTitle")}
-              </h3>
-            </div>
-            <div className="flex items-center gap-4 text-xs">
+            <div className="flex items-center gap-4 text-xs ml-auto">
               <label className="flex items-center gap-2 cursor-pointer">
                 <input
                   type="checkbox"

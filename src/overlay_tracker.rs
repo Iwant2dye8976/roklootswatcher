@@ -52,67 +52,66 @@ pub fn determine_overlay_visibility_action(
     }
 }
 
+fn estimate_mini_hud_rows(width: f32, config: &crate::model::OverlayConfig) -> usize {
+    let inner_w = (width - 12.0).max(1.0);
+    let est_chip_w = 34.0 + config.font_size * 9.5;
+    let chips_per_row = ((inner_w + 4.0) / (est_chip_w + 4.0)).floor().max(1.0) as usize;
+
+    let pinned_count = config.pinned_items.len();
+    if pinned_count == 0 {
+        return 1;
+    }
+
+    let today_runs_w = 28.0 + config.font_size * 12.5;
+    let rows = if today_runs_w + 4.0 + est_chip_w <= inner_w {
+        let remaining_after_row1 = pinned_count.saturating_sub(chips_per_row.saturating_sub(1));
+        1 + remaining_after_row1.div_ceil(chips_per_row)
+    } else {
+        1 + pinned_count.div_ceil(chips_per_row)
+    };
+    rows.clamp(1, 16)
+}
+
+fn estimate_mini_hud_content_height(width: f32, config: &crate::model::OverlayConfig) -> f32 {
+    let est_rows = estimate_mini_hud_rows(width, config);
+    let chip_h = (config.font_size * 1.2 + 12.0).max(24.0);
+    est_rows as f32 * chip_h + (est_rows.saturating_sub(1)) as f32 * 4.0
+}
+
+fn estimate_cards_content_height(config: &crate::model::OverlayConfig) -> f32 {
+    // Matches OverlayView.tsx: CommanderCardPair (52px) / PvP 30px badge + 2 text lines + py-2 (16px) = 68px min,
+    // plus space-y-1 (4px * 4 = 16px) between 5 cards.
+    let card_height = (config.font_size * 3.4 + 32.0).max(68.0);
+    card_height * 5.0 + 16.0
+}
+
 pub fn calculate_overlay_geometry(
     bounds: &RoKWindowBounds,
     config: &crate::model::OverlayConfig,
     scale_factor: f32,
 ) -> OverlayGeometry {
     let scale = if scale_factor <= 0.0 { 1.0 } else { scale_factor };
+    let w = config.width.clamp(180.0, 750.0);
     let (width, height) = match config.mode {
         crate::model::OverlayDisplayMode::MiniHud => {
-            let base_h = (config.font_size * 2.6).clamp(32.0, 36.0);
-            let w = config.width.clamp(180.0, 750.0);
-            // Dynamic multi-line calculation based on item count & width:
-            // A typical chip is ~95-115px wide; TodayRuns pill is ~135-150px wide.
-            // On narrow widths (180-220px), only 1 item fits per row.
-            // On medium widths (225-330px), 2 items fit per row.
-            // Allocate ample vertical bounds so wrapped chips and battle counters are never clipped.
-            let items_count = config.pinned_items.len() + 1; // +1 for today_runs pill
-            let est_chips_per_row = if w < 225.0 {
-                1
-            } else {
-                ((w - 8.0) / 108.0).floor().max(1.0) as usize
-            };
-            let est_rows = items_count.div_ceil(est_chips_per_row).clamp(1, 12);
-            let row_h = (config.font_size * 2.4 + 4.0).max(28.0);
-            let h = if est_rows <= 1 {
-                base_h
-            } else {
-                (est_rows as f32 * row_h + 10.0).max(base_h)
-            };
+            let base_h = (config.font_size * 2.4 + 8.0).clamp(32.0, 44.0);
+            let content_h = estimate_mini_hud_content_height(w, config);
+            let h = (content_h + 8.0).max(base_h).ceil();
             (w, h)
         }
         crate::model::OverlayDisplayMode::Cards => {
-            let card_height = (config.font_size * 3.8 + 14.0).max(46.0);
-            let est_height = (card_height * 5.0 + 20.0).ceil();
-            let w = config.width.clamp(180.0, 750.0);
+            // Outer p-1.5 adds 12px vertical padding + 4px safety margin.
+            let est_height = (estimate_cards_content_height(config) + 16.0).ceil();
             (w, est_height)
         }
         crate::model::OverlayDisplayMode::Combined => {
-            let base_mini_h = (config.font_size * 2.6).clamp(32.0, 36.0);
-            let w = config.width.clamp(180.0, 750.0);
-            let items_count = config.pinned_items.len() + 1;
-            let est_chips_per_row = if w < 225.0 {
-                1
-            } else {
-                ((w - 8.0) / 108.0).floor().max(1.0) as usize
-            };
-            let est_rows = items_count.div_ceil(est_chips_per_row).clamp(1, 12);
-            let row_h = (config.font_size * 2.4 + 4.0).max(28.0);
-            let mini_h = if est_rows <= 1 {
-                base_mini_h
-            } else {
-                (est_rows as f32 * row_h + 10.0).max(base_mini_h)
-            };
-
-            let card_height = (config.font_size * 3.8 + 14.0).max(46.0);
-            let cards_h = (card_height * 5.0 + 20.0).ceil();
-            let total_h = mini_h + 8.0 + cards_h;
+            let mini_h = estimate_mini_hud_content_height(w, config);
+            let cards_h = estimate_cards_content_height(config);
+            // Outer p-1.5 (12px) + flex gap-1 (4px) + 6px safety margin.
+            let total_h = (12.0 + mini_h + 4.0 + cards_h + 6.0).ceil();
             (w, total_h)
         }
-        crate::model::OverlayDisplayMode::Hidden => {
-            (config.width.clamp(180.0, 750.0), 30.0)
-        }
+        crate::model::OverlayDisplayMode::Hidden => (w, 30.0),
     };
 
     let max_allowed_h = ((bounds.height as f32 - 20.0 * scale) / scale).max(28.0);
@@ -1050,6 +1049,75 @@ mod tests {
         assert!(
             phys.pos_x >= bounds.x && phys.pos_x + phys.width as i32 <= bounds.x + bounds.width as i32,
             "Physical geometry must clamp accurately on negative-coordinate secondary monitors"
+        );
+    }
+
+    #[test]
+    fn test_calculate_overlay_geometry_cards_fits_5_min_height_reports() {
+        let bounds = RoKWindowBounds {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
+        // 5 PvP cards * 68px (52px CommanderCardPair + 16px py-2) + 4 * 4px space-y-1 + 12px p-1.5 = 368px
+        let cfg = crate::model::OverlayConfig::default();
+        let geom = calculate_overlay_geometry(&bounds, &cfg, 1.0);
+        assert!(
+            geom.height >= 368.0,
+            "Cards mode height {} must be >= 368px to prevent clipping the 5th PvP report",
+            geom.height
+        );
+
+        let cfg_small_font = crate::model::OverlayConfig {
+            font_size: 8.0,
+            ..Default::default()
+        };
+        let geom_small = calculate_overlay_geometry(&bounds, &cfg_small_font, 1.0);
+        assert!(
+            geom_small.height >= 368.0,
+            "Cards mode height {} at 8pt must still fit 5 68px PvP cards",
+            geom_small.height
+        );
+    }
+
+    #[test]
+    fn test_calculate_overlay_geometry_mini_hud_default_width_fits_all_wrapped_chips() {
+        let bounds = RoKWindowBounds {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
+        let cfg = crate::model::OverlayConfig {
+            mode: crate::model::OverlayDisplayMode::MiniHud,
+            ..Default::default()
+        };
+        let geom = calculate_overlay_geometry(&bounds, &cfg, 1.0);
+        assert!(
+            geom.height >= 140.0,
+            "MiniHud height {} at default 240px width must fit wrapped pinned chips without clipping",
+            geom.height
+        );
+    }
+
+    #[test]
+    fn test_calculate_overlay_geometry_combined_fits_pinned_chips_and_5_reports() {
+        let bounds = RoKWindowBounds {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
+        let cfg = crate::model::OverlayConfig {
+            mode: crate::model::OverlayDisplayMode::Combined,
+            ..Default::default()
+        };
+        let geom = calculate_overlay_geometry(&bounds, &cfg, 1.0);
+        assert!(
+            geom.height >= 450.0,
+            "Combined mode height {} at default 240px width must fit wrapped pinned chips + 5 reports",
+            geom.height
         );
     }
 }

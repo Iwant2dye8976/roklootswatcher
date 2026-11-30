@@ -1,6 +1,6 @@
 [package]
 name = "rok_watcher"
-version = "2.24.8"
+version = "2.24.10"
 edition = "2021"
 description = "Rise of Kingdoms - Loots Watcher & Analyzer for Windows"
 
@@ -20,15 +20,16 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 tauri = { version = "2.2", features = ["tray-icon"] }
 
 [profile.dev]
-incremental = false
+incremental = true
+debug = "line-tables-only"
 
 [profile.test]
-incremental = false
+incremental = true
+debug = "line-tables-only"
 
 [profile.release]
 opt-level = 3
-lto = true
-codegen-units = 1
+lto = "thin"
 panic = "abort"
 strip = true
 
