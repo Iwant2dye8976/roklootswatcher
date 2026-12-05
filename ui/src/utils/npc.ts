@@ -1,3 +1,12 @@
+function parseTargetLevel(levelOrTarget?: string | number): number {
+  if (typeof levelOrTarget === "number") {
+    return Number.isFinite(levelOrTarget) ? levelOrTarget : 0;
+  }
+  const matches = String(levelOrTarget || "").match(/\d+/g);
+  if (!matches) return 0;
+  return Math.max(...matches.map((m) => parseInt(m, 10)));
+}
+
 /**
  * Resolves an authentic in-game NPC target emblem sprite from /npc/
  * based on battle type, target name, and target level.
@@ -9,26 +18,18 @@ export function getNpcSprite(
 ): { src: string; fallbackText: string } {
   const bt = (battleType || "").toLowerCase();
   const name = (targetName || "").toLowerCase();
-  const lvl =
-    typeof targetLevel === "number"
-      ? targetLevel
-      : parseInt(String(targetLevel || "").replace(/\D+/g, "") || "0", 10);
+  const lvl = parseTargetLevel(targetLevel);
 
   if (bt === "fort" || name.includes("fort") || name.includes("pháo đài")) {
-    if (lvl >= 6 || name.includes("s10") || name.includes("kvk")) {
-      return { src: "/npc/barbarian_fort_lod3.png", fallbackText: "FORT" };
-    }
     return { src: "/npc/barbarian_fort_lod3.png", fallbackText: "FORT" };
   }
 
   if (
     bt === "motte" ||
-    name.includes("motte") ||
-    name.includes("guardian") ||
-    name.includes("hộ vệ")
+    name.includes("motte")
   ) {
     return {
-      src: "/npc/S10_barbarian_fort_lod3.png",
+      src: "/npc/S10_barbarian_guardian_lod3.png",
       fallbackText: "MOTTE",
     };
   }
@@ -81,21 +82,4 @@ export function getNpcSprite(
 
   // Default fallback to barbarian
   return { src: "/npc/barbarian_lod3.png", fallbackText: "NPC" };
-}
-
-/**
- * Returns formatted target name based on npc.yaml conventions.
- */
-export function lookupNpcName(levelOrTarget: string | number): string {
-  const lvl =
-    typeof levelOrTarget === "number"
-      ? levelOrTarget
-      : parseInt(String(levelOrTarget).replace(/\D+/g, "") || "0", 10);
-  if (lvl >= 41 && lvl <= 55) {
-    return `Lvl ${lvl} English Soldiers`;
-  }
-  if (lvl >= 1 && lvl <= 40) {
-    return `Lvl ${lvl} Barbarians`;
-  }
-  return String(levelOrTarget);
 }
