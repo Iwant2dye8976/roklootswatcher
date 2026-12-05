@@ -29,7 +29,7 @@ export function getNpcSprite(
     name.includes("motte")
   ) {
     return {
-      src: "/npc/S10_barbarian_guardian_lod3.png",
+      src: "/npc/S10_barbarian_fort_lod3.png",
       fallbackText: "MOTTE",
     };
   }
