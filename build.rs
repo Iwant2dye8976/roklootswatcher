@@ -2,6 +2,8 @@ fn main() {
     println!("cargo:rerun-if-env-changed=ROK_SUPABASE_URL");
     println!("cargo:rerun-if-env-changed=ROK_SUPABASE_ANON_KEY");
     println!("cargo:rerun-if-changed=.env");
+    println!("cargo:rerun-if-changed=icons/icon.ico");
+    println!("cargo:rerun-if-changed=icons/icon.png");
 
     if let Ok(content) = std::fs::read_to_string(".env") {
         for line in content.lines() {
