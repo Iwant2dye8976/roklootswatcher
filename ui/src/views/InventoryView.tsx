@@ -294,7 +294,7 @@ export const InventoryView: React.FC = () => {
       {/* Materials & AP Bottles */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
         {materials && materials.total_converted > 0 && (
-          <div className="p-3.5 rounded-md bg-binance-card border border-binance-hairline space-y-2">
+          <div className="md:col-span-2 p-3.5 rounded-md bg-binance-card border border-binance-hairline space-y-2">
             <div className="text-xs font-semibold text-binance-body flex items-center gap-1.5 font-mono uppercase">
               <ResourceIcon
                 resource="img_icon_item_mat_34.png"
@@ -340,7 +340,7 @@ export const InventoryView: React.FC = () => {
         )}
 
         {apBottles && apBottles.total_bottles > 0 && (
-          <div className="p-3.5 rounded-md bg-binance-card border border-binance-hairline space-y-2">
+          <div className="md:col-span-2 p-3.5 rounded-md bg-binance-card border border-binance-hairline space-y-2">
             <div className="text-xs font-semibold text-binance-body flex items-center gap-1.5 font-mono uppercase">
               <ResourceIcon
                 resource="img_icon_item_3.png"

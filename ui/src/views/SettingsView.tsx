@@ -1359,7 +1359,7 @@ export const SettingsView: React.FC = () => {
         </div>
 
         {/* Card 5.5: Hospital Healing Configuration */}
-        <div className="p-4 rounded-lg bg-binance-card border border-binance-hairline space-y-4">
+        <div className="col-span-full p-4 rounded-lg bg-binance-card border border-binance-hairline space-y-4">
           <div className="flex items-center justify-between border-b border-binance-hairline pb-2">
             <div className="flex items-center gap-2">
               <Activity className="w-4 h-4 text-rose-400" />
