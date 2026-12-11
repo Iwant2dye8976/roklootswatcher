@@ -3106,7 +3106,7 @@ dependencies = [
 
 [[package]]
 name = "rok_watcher"
-version = "2.24.12"
+version = "2.24.13"
 dependencies = [
  "chrono",
  "indexmap 2.14.2",

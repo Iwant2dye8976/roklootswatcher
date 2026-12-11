@@ -1289,7 +1289,7 @@ export const COMMANDER_DATA: Record<number, CommanderMeta> = {
     "wakeupSkillId": 0
   },
   "621": {
-    "name": "Yi To",
+    "name": "Yi Do",
     "rarity": "legendary",
     "icon": "img_icon_HeroProfile_205.png",
     "bg": "img_icon_HeroProfile_BGOrange.png",
@@ -1305,6 +1305,24 @@ export const COMMANDER_DATA: Record<number, CommanderMeta> = {
     "wakeupSkillSprite": "",
     "wakeupSkillName": "",
     "wakeupSkillId": 0
+  },
+  "623": {
+    "name": "Julius Caesar",
+    "rarity": "legendary",
+    "icon": "img_icon_HeroProfile_210.png",
+    "bg": "img_icon_HeroProfile_BGOrange.png",
+    "wakeupSkillSprite": "img_WakeUpHeroSkill127.png",
+    "wakeupSkillName": "Quadruple Spectacle",
+    "wakeupSkillId": 1851
+  },
+  "624": {
+    "name": "Cleopatra VII",
+    "rarity": "legendary",
+    "icon": "img_icon_HeroProfile_211.png",
+    "bg": "img_icon_HeroProfile_BGOrange.png",
+    "wakeupSkillSprite": "img_WakeUpHeroSkill126.png",
+    "wakeupSkillName": "Rage of Ra",
+    "wakeupSkillId": 464
   },
   "627": {
     "name": "Yahya ibn Khalid",
@@ -1452,7 +1470,7 @@ export const COMMANDER_NAME_MAP: Record<string, number> = {
   "elizabeth i": 617,
   "ivan iv": 619,
   "william marshal": 620,
-  "yi to": 621,
+  "yi do": 621,
   "selim i": 622,
   "yahya ibn khalid": 627
 };
