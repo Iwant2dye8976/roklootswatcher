@@ -1,4 +1,4 @@
-// Auto-generated from commanders.yaml
+// Auto-generated from data/commanders.yaml
 export interface CommanderMeta {
   name: string;
   rarity: 'legendary' | 'epic' | 'elite' | 'advanced' | string;

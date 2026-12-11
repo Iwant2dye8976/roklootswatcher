@@ -415,7 +415,7 @@ pub fn get_commander_name(id: u32) -> String {
         std::collections::HashMap<u32, TroopUnitType>,
     )> = std::sync::OnceLock::new();
     let (name_map, _) = COMMANDER_MAPS.get_or_init(|| {
-        parse_commanders_yaml(include_str!("../commanders.yaml"))
+        parse_commanders_yaml(include_str!("../data/commanders.yaml"))
     });
     name_map
         .get(&id)
@@ -432,7 +432,7 @@ pub fn get_commander_troop_type(id: u32) -> Option<TroopUnitType> {
         std::collections::HashMap<u32, TroopUnitType>,
     )> = std::sync::OnceLock::new();
     let (_, type_map) = COMMANDER_MAPS.get_or_init(|| {
-        parse_commanders_yaml(include_str!("../commanders.yaml"))
+        parse_commanders_yaml(include_str!("../data/commanders.yaml"))
     });
     type_map.get(&id).copied()
 }
@@ -506,15 +506,15 @@ pub fn get_npc_entry(id: u32) -> Option<NpcEntry> {
     static NPC_MAP: std::sync::OnceLock<std::collections::HashMap<u32, NpcEntry>> =
         std::sync::OnceLock::new();
     let map = NPC_MAP.get_or_init(|| {
-        let content = std::fs::read_to_string("npc.yaml")
+        let content = std::fs::read_to_string("data/npc.yaml")
             .ok()
             .or_else(|| {
                 std::env::current_exe()
                     .ok()
-                    .and_then(|p| p.parent().map(|d| d.join("npc.yaml")))
+                    .and_then(|p| p.parent().map(|d| d.join("data").join("npc.yaml")))
                     .and_then(|p| std::fs::read_to_string(p).ok())
             })
-            .unwrap_or_else(|| include_str!("../npc.yaml").to_string());
+            .unwrap_or_else(|| include_str!("../data/npc.yaml").to_string());
         parse_npc_yaml(&content)
     });
     map.get(&id).cloned()

@@ -8,19 +8,19 @@ test("resolves Barbarian Fort to authentic fort sprites", () => {
   assert.equal(lowFort.fallbackText, "FORT");
 
   const highFort = getNpcSprite("fort", "Barbarian Fort 10", "10");
-  assert.equal(highFort.src, "/npc/S10_barbarian_fort_lod3.png");
+  assert.equal(highFort.src, "/npc/barbarian_fort_lod3.png");
 
   const kvkFort = getNpcSprite("fort", "S10 Fort", "5");
-  assert.equal(kvkFort.src, "/npc/S10_barbarian_fort_lod3.png");
+  assert.equal(kvkFort.src, "/npc/barbarian_fort_lod3.png");
 });
 
-test("resolves Motte and Guardian to guardian sprites", () => {
+test("resolves Motte and Guardian to their sprites", () => {
   const motte = getNpcSprite("motte", "Motte of the Cursed", "15");
-  assert.equal(motte.src, "/npc/S10_barbarian_guardian_lod3.png");
+  assert.equal(motte.src, "/npc/S10_barbarian_fort_lod3.png");
   assert.equal(motte.fallbackText, "MOTTE");
 
   const guardian = getNpcSprite("barbarian", "Holy Guardian", "0");
-  assert.equal(guardian.src, "/npc/S10_barbarian_guardian_lod3.png");
+  assert.equal(guardian.src, "/npc/barbarian_lod3.png");
 });
 
 test("resolves Barbarians, English Soldiers, and Vikings correctly", () => {

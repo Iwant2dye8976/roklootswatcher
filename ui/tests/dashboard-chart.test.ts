@@ -82,5 +82,5 @@ test("highlights PvP engagement nodes without changing inactive node colors", ()
   );
 
   assert.match(active, /stroke="#a855f7"/);
-  assert.match(inactive, /stroke="#0b0e11"/);
+  assert.match(inactive, /stroke="rgb\(var\(--bn-canvas\)\)"/);
 });

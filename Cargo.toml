@@ -1,6 +1,6 @@
 [package]
 name = "rok_watcher"
-version = "2.24.13"
+version = "2.24.14"
 edition = "2021"
 description = "Rise of Kingdoms - Loots Watcher & Analyzer for Windows"
 
