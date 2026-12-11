@@ -3,6 +3,7 @@ import {
   LayoutDashboard,
   Swords,
   Package,
+  Layers,
   Settings,
   RefreshCw,
   Play,
@@ -54,6 +55,7 @@ export const Sidebar: React.FC = () => {
     { idx: 0, label: t("navDashboard"), icon: LayoutDashboard },
     { idx: 1, label: t("navBattles"), icon: Swords },
     { idx: 2, label: t("navInventory"), icon: Package },
+    { idx: 4, label: t("navLbStudio"), icon: Layers },
     { idx: 3, label: t("navSettings"), icon: Settings },
   ];
 

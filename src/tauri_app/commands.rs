@@ -64,6 +64,7 @@ pub struct TauriAppState {
     pub selected_account: std::sync::Mutex<Option<String>>,
     pub speedup_unit: std::sync::Mutex<SpeedupUnit>,
     pub single_instance: std::sync::Mutex<Option<crate::single_instance::windows::SingleInstanceGuard>>,
+    pub lb_studio: Arc<std::sync::Mutex<crate::lb_studio::LoadedBundle>>,
 }
 
 impl TauriAppState {

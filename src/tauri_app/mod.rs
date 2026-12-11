@@ -1,5 +1,6 @@
 pub mod dto;
 pub mod commands;
+pub mod lb_commands;
 pub mod overlay_mgr;
 #[cfg(test)]
 pub mod tests;
@@ -132,6 +133,7 @@ pub fn run(
         selected_account: std::sync::Mutex::new(None),
         speedup_unit: std::sync::Mutex::new(initial_speedup_unit),
         single_instance: std::sync::Mutex::new(single_instance),
+        lb_studio: Arc::new(std::sync::Mutex::new(crate::lb_studio::LoadedBundle::default())),
     };
 
     let watcher_tray = Arc::clone(&watcher);
@@ -179,6 +181,22 @@ pub fn run(
             commands::window_close,
             commands::check_for_updates,
             commands::download_and_install_update,
+            lb_commands::lb_pick_file,
+            lb_commands::lb_pick_image,
+            lb_commands::lb_pick_save_png,
+            lb_commands::lb_pick_save_lb,
+            lb_commands::lb_pick_folder,
+            lb_commands::lb_open_file,
+            lb_commands::lb_stage_sprite_replacement,
+            lb_commands::lb_stage_texture_replacement,
+            lb_commands::lb_stage_delete_sprite,
+            lb_commands::lb_revert_staged,
+            lb_commands::lb_export_png,
+            lb_commands::lb_has_backup,
+            lb_commands::lb_restore_backup,
+            lb_commands::lb_repack,
+            lb_commands::lb_scan_folder,
+            lb_commands::lb_batch_extract,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

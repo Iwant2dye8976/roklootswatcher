@@ -441,3 +441,72 @@ export interface UpdateProgress {
   total_bytes: number;
   status: string;
 }
+
+// ============================================================================
+// LB Studio Types
+// ============================================================================
+
+export type LbFitMode = "strict" | "stretch" | "contain" | "cover";
+
+export interface LbTextureMeta {
+  pathId: string;
+  name: string;
+  width: number;
+  height: number;
+  dataUrl: string;
+  spriteCount: number;
+}
+
+export interface LbSpriteMeta {
+  pathId: string;
+  name: string;
+  texturePathId: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface LbBundleSummary {
+  filePath: string;
+  fileName: string;
+  engineVersion: string;
+  textures: LbTextureMeta[];
+  sprites: LbSpriteMeta[];
+}
+
+export interface LbStagedPreview {
+  id: string;
+  texturePathId: string;
+  customWidth: number;
+  customHeight: number;
+  targetWidth: number;
+  targetHeight: number;
+  previewDataUrl: string;
+  updatedAtlasDataUrl: string;
+}
+
+export interface LbRepackResult {
+  replacedCount: number;
+  bytesWritten: number;
+  outPath: string;
+}
+
+export interface LbFileEntry {
+  path: string;
+  name: string;
+  sizeBytes: number;
+}
+
+export interface LbBatchProgress {
+  completed: number;
+  total: number;
+  currentFile: string;
+  pngsSaved: number;
+}
+
+export interface LbBatchResult {
+  filesProcessed: number;
+  pngsSaved: number;
+  outDir: string;
+}

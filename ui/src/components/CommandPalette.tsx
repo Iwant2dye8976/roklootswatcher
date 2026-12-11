@@ -4,6 +4,7 @@ import {
   LayoutDashboard,
   Swords,
   Package,
+  Layers,
   Settings,
   RefreshCw,
   Sun,
@@ -63,6 +64,13 @@ export const CommandPalette: React.FC = () => {
       category: "Navigation",
       icon: Package,
       run: () => setTab(2),
+    },
+    {
+      id: "nav-lb-studio",
+      title: language === "vi" ? "Mở LB Studio (Unity .lb)" : "Go to LB Studio (Unity .lb)",
+      category: "Navigation",
+      icon: Layers,
+      run: () => setTab(4),
     },
     {
       id: "nav-settings",

@@ -21,6 +21,9 @@ const InventoryView = lazy(() =>
 const SettingsView = lazy(() =>
   import("./views/SettingsView").then((m) => ({ default: m.SettingsView }))
 );
+const LbStudioView = lazy(() =>
+  import("./views/LbStudioView").then((m) => ({ default: m.LbStudioView }))
+);
 const OverlayView = lazy(() =>
   import("./views/OverlayView").then((m) => ({ default: m.OverlayView }))
 );
@@ -66,6 +69,12 @@ const MainLayout: React.FC = () => {
             <SettingsView />
           </Suspense>
         );
+      case 4:
+        return (
+          <Suspense fallback={<ViewLoadingFallback />}>
+            <LbStudioView />
+          </Suspense>
+        );
       default:
         return <DashboardView />;
     }
@@ -81,7 +90,7 @@ const MainLayout: React.FC = () => {
         <Sidebar />
 
         <div className="flex flex-1 flex-col overflow-hidden bg-binance-canvas">
-          <GlobalFilterBar />
+          {tab !== 4 && <GlobalFilterBar />}
           {renderActiveView()}
         </div>
 

@@ -24,6 +24,13 @@ import {
   AppLanguage,
   AppTheme,
   CloseBehavior,
+  LbFitMode,
+  LbBundleSummary,
+  LbStagedPreview,
+  LbRepackResult,
+  LbFileEntry,
+  LbBatchProgress,
+  LbBatchResult,
 } from "../types";
 
 export const isTauri = () => {
@@ -384,6 +391,145 @@ export function onUpdateProgress(
   return listen<import("../types").UpdateProgress>("updater://progress", (e) =>
     callback(e.payload)
   );
+}
+
+// ============================================================================
+// LB Studio IPC API
+// ============================================================================
+
+export async function lbPickFile(): Promise<string | null> {
+  if (!isTauri()) return null;
+  return await invoke<string | null>("lb_pick_file");
+}
+
+export async function lbPickImage(): Promise<string | null> {
+  if (!isTauri()) return null;
+  return await invoke<string | null>("lb_pick_image");
+}
+
+export async function lbPickSavePng(defaultName: string): Promise<string | null> {
+  if (!isTauri()) return null;
+  return await invoke<string | null>("lb_pick_save_png", { defaultName });
+}
+
+export async function lbPickSaveLb(defaultName: string): Promise<string | null> {
+  if (!isTauri()) return null;
+  return await invoke<string | null>("lb_pick_save_lb", { defaultName });
+}
+
+export async function lbPickFolder(): Promise<string | null> {
+  if (!isTauri()) return null;
+  return await invoke<string | null>("lb_pick_folder");
+}
+
+export async function lbOpenFile(path: string): Promise<LbBundleSummary> {
+  if (!isTauri()) {
+    throw new Error("LB Studio requires the desktop Tauri runtime.");
+  }
+  return await invoke<LbBundleSummary>("lb_open_file", { path });
+}
+
+export async function lbHasBackup(path: string): Promise<boolean> {
+  if (!isTauri()) return false;
+  return await invoke<boolean>("lb_has_backup", { path });
+}
+
+export async function lbRestoreBackup(path: string): Promise<string> {
+  if (!isTauri()) {
+    throw new Error("LB Studio requires the desktop Tauri runtime.");
+  }
+  return await invoke<string>("lb_restore_backup", { path });
+}
+
+export async function lbStageSpriteReplacement(
+  spriteId: string,
+  customImagePath: string,
+  fitMode: LbFitMode
+): Promise<LbStagedPreview> {
+  if (!isTauri()) {
+    throw new Error("LB Studio requires the desktop Tauri runtime.");
+  }
+  return await invoke<LbStagedPreview>("lb_stage_sprite_replacement", {
+    spriteId,
+    customImagePath,
+    fitMode,
+  });
+}
+
+export async function lbStageTextureReplacement(
+  textureId: string,
+  customImagePath: string,
+  fitMode: LbFitMode
+): Promise<LbStagedPreview> {
+  if (!isTauri()) {
+    throw new Error("LB Studio requires the desktop Tauri runtime.");
+  }
+  return await invoke<LbStagedPreview>("lb_stage_texture_replacement", {
+    textureId,
+    customImagePath,
+    fitMode,
+  });
+}
+
+export async function lbStageDeleteSprite(spriteId: string): Promise<LbStagedPreview> {
+  if (!isTauri()) {
+    throw new Error("LB Studio requires the desktop Tauri runtime.");
+  }
+  return await invoke<LbStagedPreview>("lb_stage_delete_sprite", { spriteId });
+}
+
+export async function lbRevertStaged(id: string, textureId: string): Promise<string> {
+  if (!isTauri()) {
+    throw new Error("LB Studio requires the desktop Tauri runtime.");
+  }
+  return await invoke<string>("lb_revert_staged", { id, textureId });
+}
+
+export async function lbExportPng(
+  kind: "sprite" | "texture",
+  id: string,
+  outPath: string
+): Promise<void> {
+  if (!isTauri()) {
+    throw new Error("LB Studio requires the desktop Tauri runtime.");
+  }
+  await invoke("lb_export_png", { kind, id, outPath });
+}
+
+export async function lbRepack(outPath: string, backup: boolean): Promise<LbRepackResult> {
+  if (!isTauri()) {
+    throw new Error("LB Studio requires the desktop Tauri runtime.");
+  }
+  return await invoke<LbRepackResult>("lb_repack", { outPath, backup });
+}
+
+export async function lbScanFolder(folder: string): Promise<LbFileEntry[]> {
+  if (!isTauri()) return [];
+  return await invoke<LbFileEntry[]>("lb_scan_folder", { folder });
+}
+
+export async function lbBatchExtract(
+  files: string[],
+  outDir: string,
+  jobs: number,
+  cleanRaw: boolean
+): Promise<LbBatchResult> {
+  if (!isTauri()) {
+    throw new Error("LB Studio requires the desktop Tauri runtime.");
+  }
+  return await invoke<LbBatchResult>("lb_batch_extract", {
+    files,
+    outDir,
+    jobs,
+    cleanRaw,
+  });
+}
+
+export function onLbBatchProgress(
+  callback: (progress: LbBatchProgress) => void
+): Promise<UnlistenFn> {
+  if (!isTauri()) return Promise.resolve(() => {});
+  return listen<LbBatchProgress>("lb-batch-progress", (e) => callback(e.payload));
 }
 
 
