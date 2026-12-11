@@ -2362,26 +2362,34 @@ pub fn window_maximize(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn check_for_updates() -> Result<crate::updater::UpdateInfo, String> {
-    let current_version = env!("CARGO_PKG_VERSION");
-    crate::updater::check_for_updates(current_version)
+pub async fn check_for_updates() -> Result<crate::updater::UpdateInfo, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let current_version = env!("CARGO_PKG_VERSION");
+        crate::updater::check_for_updates(current_version)
+    })
+    .await
+    .map_err(|e| format!("Update check task failed: {}", e))?
 }
 
 #[tauri::command]
-pub fn download_and_install_update(
+pub async fn download_and_install_update(
     app: AppHandle,
     download_url: String,
     is_installer: bool,
     sha256_url: Option<String>,
     asset_name: Option<String>,
 ) -> Result<(), String> {
-    crate::updater::download_and_apply_update(
-        &app,
-        &download_url,
-        is_installer,
-        sha256_url.as_deref(),
-        asset_name.as_deref(),
-    )
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::updater::download_and_apply_update(
+            &app,
+            &download_url,
+            is_installer,
+            sha256_url.as_deref(),
+            asset_name.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| format!("Update install task failed: {}", e))?
 }
 
 #[tauri::command]

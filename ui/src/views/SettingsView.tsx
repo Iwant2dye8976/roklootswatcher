@@ -2458,9 +2458,12 @@ export const SettingsView: React.FC = () => {
       {/* App Version & Auto Update Section */}
       <div className="p-4 rounded-lg bg-binance-card border border-binance-hairline flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
         <div className="flex items-center gap-3">
-          <div className="w-9 h-9 rounded-lg bg-binance-primary/10 border border-binance-primary/30 flex items-center justify-center text-binance-primary">
-            <Sparkles className="w-4 h-4" />
-          </div>
+          <img
+            src="./app_icon.png"
+            alt="Rise of Kingdoms - Loot Watcher"
+            className="w-9 h-9 rounded-lg object-cover border border-binance-hairline shrink-0"
+            draggable={false}
+          />
           <div>
             <div className="flex items-center gap-2">
               <span className="text-xs font-semibold text-binance-body">Rise of Kingdoms - Loot Watcher</span>

@@ -354,7 +354,7 @@ export const translations = {
     statusVault: "Database Vault",
     recordsCount: "records",
     // Dashboard
-    dashTitle: "COMMAND CENTER & ROI METRICS",
+    dashTitle: "DASHBOARD",
     dashSubtitle: "Automated mailcache analysis, AP economic calculations & combat loot yields",
     liveTelemetry: "LIVE TELEMETRY",
     vaultEncounters: "ACTIVE ENCOUNTERS:",

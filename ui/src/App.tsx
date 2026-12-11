@@ -1,4 +1,5 @@
 import React, { useState, useEffect, lazy, Suspense } from "react";
+import { RefreshCw } from "lucide-react";
 import { AppStoreProvider, useAppStore } from "./store/appStore";
 import { Titlebar } from "./components/Titlebar";
 import { Sidebar } from "./components/Sidebar";
@@ -89,6 +90,22 @@ const MainLayout: React.FC = () => {
 
       <CommandPalette />
       <ToastContainer />
+      {isUpdating && !updateModalOpen && (
+        <button
+          type="button"
+          onClick={() => setUpdateModalOpen(true)}
+          className="fixed bottom-4 right-4 z-40 flex items-center gap-2 px-3.5 py-2 rounded-lg bg-binance-card/95 backdrop-blur border border-binance-yellow/40 shadow-lg text-xs font-mono text-binance-body hover:bg-binance-elevated transition cursor-pointer"
+        >
+          <RefreshCw className="w-3.5 h-3.5 animate-spin text-binance-yellowSolid shrink-0" />
+          <span>
+            {updateProgress?.status === "verifying_checksum"
+              ? (language === "en" ? "Verifying update..." : "Đang xác minh...")
+              : updateProgress?.status === "ready_to_install"
+              ? (language === "en" ? "Restarting..." : "Đang khởi động lại...")
+              : `${language === "en" ? "Updating" : "Đang cập nhật"} ${Math.min(100, Math.max(0, updateProgress?.percent ?? 0)).toFixed(0)}%`}
+          </span>
+        </button>
+      )}
       <UpdateModal
         isOpen={updateModalOpen}
         onClose={() => setUpdateModalOpen(false)}

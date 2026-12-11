@@ -31,7 +31,6 @@ export const Titlebar: React.FC = () => {
           className="flex items-center gap-2 font-semibold tracking-wide"
           data-tauri-drag-region
         >
-          <span className="w-2 h-2 rounded-xs bg-binance-yellowSolid shadow-sm shadow-binance-yellow/40" />
           <span className="text-binance-yellow font-mono text-[11px] uppercase tracking-wider font-bold">
             RoK
           </span>

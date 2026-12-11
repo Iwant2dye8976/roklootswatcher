@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::env;
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::{BufWriter, Read, Write};
 use std::path::Path;
 use std::process::Command;
 use tauri::{AppHandle, Emitter};
@@ -236,8 +236,15 @@ pub fn parse_sha256_from_content(content: &str, asset_name: Option<&str>) -> Opt
     None
 }
 
-/// Computes SHA256 checksum of a file on disk in-process (FIPS 180-4) without external subprocesses.
-pub fn compute_file_sha256(path: &Path) -> Result<String, String> {
+/// Incremental SHA256 hasher (FIPS 180-4) without external subprocesses.
+pub struct Sha256 {
+    state: [u32; 8],
+    block: [u8; 64],
+    block_len: usize,
+    total_bytes: u64,
+}
+
+impl Sha256 {
     const K: [u32; 64] = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
         0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -248,6 +255,18 @@ pub fn compute_file_sha256(path: &Path) -> Result<String, String> {
         0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
         0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
     ];
+
+    pub fn new() -> Self {
+        Self {
+            state: [
+                0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+                0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+            ],
+            block: [0u8; 64],
+            block_len: 0,
+            total_bytes: 0,
+        }
+    }
 
     fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
         let mut w = [0u32; 64];
@@ -260,10 +279,10 @@ pub fn compute_file_sha256(path: &Path) -> Result<String, String> {
             w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
         }
         let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
-        for i in 0..64 {
+        for (&k, &word) in Self::K.iter().zip(w.iter()) {
             let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
             let ch = (e & f) ^ ((!e) & g);
-            let temp1 = h.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+            let temp1 = h.wrapping_add(s1).wrapping_add(ch).wrapping_add(k).wrapping_add(word);
             let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
             let maj = (a & b) ^ (a & c) ^ (b & c);
             let temp2 = s0.wrapping_add(maj);
@@ -286,62 +305,74 @@ pub fn compute_file_sha256(path: &Path) -> Result<String, String> {
         state[7] = state[7].wrapping_add(h);
     }
 
+    pub fn update(&mut self, data: &[u8]) {
+        let n = data.len();
+        self.total_bytes = self.total_bytes.saturating_add(n as u64);
+        let mut offset = 0;
+        if self.block_len > 0 {
+            let take = (64 - self.block_len).min(n);
+            self.block[self.block_len..self.block_len + take].copy_from_slice(&data[..take]);
+            self.block_len += take;
+            offset += take;
+            if self.block_len == 64 {
+                Self::compress(&mut self.state, &self.block);
+                self.block_len = 0;
+            }
+        }
+        while offset + 64 <= n {
+            let chunk: &[u8; 64] = data[offset..offset + 64].try_into().unwrap();
+            Self::compress(&mut self.state, chunk);
+            offset += 64;
+        }
+        if offset < n {
+            let rem = n - offset;
+            self.block[..rem].copy_from_slice(&data[offset..n]);
+            self.block_len = rem;
+        }
+    }
+
+    pub fn finalize(mut self) -> String {
+        self.block[self.block_len] = 0x80;
+        self.block_len += 1;
+        if self.block_len > 56 {
+            self.block[self.block_len..64].fill(0);
+            Self::compress(&mut self.state, &self.block);
+            self.block_len = 0;
+        }
+        self.block[self.block_len..56].fill(0);
+        self.block[56..64].copy_from_slice(&(self.total_bytes.saturating_mul(8)).to_be_bytes());
+        Self::compress(&mut self.state, &self.block);
+
+        let mut hex = String::with_capacity(64);
+        for word in self.state {
+            use std::fmt::Write;
+            let _ = write!(&mut hex, "{:08x}", word);
+        }
+        hex
+    }
+}
+
+impl Default for Sha256 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Computes SHA256 checksum of a file on disk in-process (FIPS 180-4) without external subprocesses.
+pub fn compute_file_sha256(path: &Path) -> Result<String, String> {
     let mut file = File::open(path).map_err(|e| format!("Failed to open file for SHA256: {}", e))?;
-    let mut state: [u32; 8] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
-        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
-    ];
-    let mut block = [0u8; 64];
-    let mut block_len = 0usize;
-    let mut total_bytes: u64 = 0;
-    let mut buf = [0u8; 64 * 1024];
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 256 * 1024];
 
     loop {
         let n = file.read(&mut buf).map_err(|e| format!("Failed to read file for SHA256: {}", e))?;
         if n == 0 {
             break;
         }
-        total_bytes = total_bytes.saturating_add(n as u64);
-        let mut offset = 0;
-        if block_len > 0 {
-            let take = (64 - block_len).min(n);
-            block[block_len..block_len + take].copy_from_slice(&buf[..take]);
-            block_len += take;
-            offset += take;
-            if block_len == 64 {
-                compress(&mut state, &block);
-                block_len = 0;
-            }
-        }
-        while offset + 64 <= n {
-            let chunk: &[u8; 64] = buf[offset..offset + 64].try_into().unwrap();
-            compress(&mut state, chunk);
-            offset += 64;
-        }
-        if offset < n {
-            let rem = n - offset;
-            block[..rem].copy_from_slice(&buf[offset..n]);
-            block_len = rem;
-        }
+        hasher.update(&buf[..n]);
     }
 
-    block[block_len] = 0x80;
-    block_len += 1;
-    if block_len > 56 {
-        block[block_len..64].fill(0);
-        compress(&mut state, &block);
-        block_len = 0;
-    }
-    block[block_len..56].fill(0);
-    block[56..64].copy_from_slice(&(total_bytes.saturating_mul(8)).to_be_bytes());
-    compress(&mut state, &block);
-
-    let mut hex = String::with_capacity(64);
-    for word in state {
-        use std::fmt::Write;
-        let _ = write!(&mut hex, "{:08x}", word);
-    }
-    Ok(hex)
+    Ok(hasher.finalize())
 }
 
 /// Download an update file with progress reporting, verify SHA256 integrity, and apply it.
@@ -364,9 +395,14 @@ pub fn download_and_apply_update(
         .parent()
         .ok_or_else(|| "Failed to get executable parent directory".to_string())?;
 
-    let resp = ureq::get(download_url)
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(std::time::Duration::from_secs(15))
+        .timeout_read(std::time::Duration::from_secs(30))
+        .build();
+
+    let resp = agent
+        .get(download_url)
         .set("User-Agent", "roklootswatcher-updater")
-        .timeout(std::time::Duration::from_secs(120))
         .call()
         .map_err(|e| format!("Failed to download update: {}", e))?;
 
@@ -381,11 +417,13 @@ pub fn download_and_apply_update(
         exe_dir.join("rok_watcher_update.exe")
     };
 
-    let mut out_file = File::create(&temp_download_path)
+    let raw_file = File::create(&temp_download_path)
         .map_err(|e| format!("Failed to create temporary update file {:?}: {}", temp_download_path, e))?;
+    let mut out_file = BufWriter::with_capacity(256 * 1024, raw_file);
 
     let mut reader = resp.into_reader();
-    let mut buffer = [0u8; 64 * 1024];
+    let mut buffer = vec![0u8; 256 * 1024];
+    let mut hasher = Sha256::new();
     let mut downloaded_bytes: u64 = 0;
     let mut last_emit = std::time::Instant::now();
 
@@ -397,8 +435,10 @@ pub fn download_and_apply_update(
             break;
         }
 
+        let chunk = &buffer[..bytes_read];
+        hasher.update(chunk);
         out_file
-            .write_all(&buffer[..bytes_read])
+            .write_all(chunk)
             .map_err(|e| format!("Failed to write downloaded chunk: {}", e))?;
 
         downloaded_bytes += bytes_read as u64;
@@ -426,7 +466,7 @@ pub fn download_and_apply_update(
     out_file.flush().map_err(|e| format!("Flush failed: {}", e))?;
     drop(out_file);
 
-    // Verify SHA256 integrity (fail-closed)
+    // Verify SHA256 integrity (fail-closed) using the in-stream hash (single pass, no 2nd disk read)
     let _ = app.emit(
         "updater://progress",
         UpdateProgress {
@@ -437,9 +477,9 @@ pub fn download_and_apply_update(
         },
     );
 
-    let sha_resp = ureq::get(sha_url)
+    let sha_resp = agent
+        .get(sha_url)
         .set("User-Agent", "roklootswatcher-updater")
-        .timeout(std::time::Duration::from_secs(10))
         .call()
         .map_err(|e| {
             let _ = fs::remove_file(&temp_download_path);
@@ -456,9 +496,7 @@ pub fn download_and_apply_update(
         "Could not locate matching SHA256 checksum in SHA256SUMS. Update aborted.".to_string()
     })?;
 
-    let actual_hash = compute_file_sha256(&temp_download_path).inspect_err(|_| {
-        let _ = fs::remove_file(&temp_download_path);
-    })?;
+    let actual_hash = hasher.finalize();
 
     if !actual_hash.eq_ignore_ascii_case(&expected_hash) {
         let _ = fs::remove_file(&temp_download_path);
@@ -502,12 +540,11 @@ pub fn download_and_apply_update(
                  goto wait_loop\r\n\
              )\r\n\
              timeout /T 1 /NOBREAK >NUL\r\n\
-             copy /Y \"{temp_exe}\" \"{target_exe}\" >NUL\r\n\
+             move /Y \"{temp_exe}\" \"{target_exe}\" >NUL\r\n\
              if errorlevel 1 (\r\n\
                  timeout /T 2 /NOBREAK >NUL\r\n\
-                 copy /Y \"{temp_exe}\" \"{target_exe}\" >NUL\r\n\
+                 move /Y \"{temp_exe}\" \"{target_exe}\" >NUL\r\n\
              )\r\n\
-             del /F /Q \"{temp_exe}\" >NUL 2>&1\r\n\
              start \"\" \"{target_exe}\"\r\n\
              del /F /Q \"%~f0\" >NUL 2>&1\r\n\
              exit\r\n",
@@ -641,5 +678,22 @@ mod tests {
     fn test_parse_sha256_rejects_unmatched_asset_fallback() {
         let sample = "1111111111111111111111111111111111111111111111111111111111111111  other_asset.exe\n";
         assert_eq!(parse_sha256_from_content(sample, Some("rok_watcher.exe")), None);
+    }
+
+    #[test]
+    fn test_streaming_sha256_matches_file() {
+        let payload: Vec<u8> = (0..10_000).map(|i| (i % 251) as u8).collect();
+        let path = std::env::temp_dir().join(format!("rok_sha256_stream_{}.tmp", std::process::id()));
+        fs::write(&path, &payload).unwrap();
+
+        let mut hasher = Sha256::new();
+        for chunk in payload.chunks(137) {
+            hasher.update(chunk);
+        }
+        let streamed = hasher.finalize();
+        let from_file = compute_file_sha256(&path).unwrap();
+        let _ = fs::remove_file(path);
+
+        assert_eq!(streamed, from_file);
     }
 }

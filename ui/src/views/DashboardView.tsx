@@ -394,7 +394,9 @@ const HospitalHealingCard: React.FC<{
             <div className="flex items-center justify-between p-1 rounded bg-binance-card border border-binance-hairline">
               <div className="flex items-center gap-1">
                 <ResourceIcon resource="food" size="md" />
-                <span className="text-binance-muted">Food</span>
+                <span className="text-binance-muted">
+                  {language === "vi" ? "Lương thực" : "Food"}
+                </span>
               </div>
               <span className="text-binance-body font-semibold">
                 {healing.food_needed >= 1_000_000
@@ -406,7 +408,9 @@ const HospitalHealingCard: React.FC<{
             <div className="flex items-center justify-between p-1 rounded bg-binance-card border border-binance-hairline">
               <div className="flex items-center gap-1">
                 <ResourceIcon resource="wood" size="xs" />
-                <span className="text-binance-muted">Wood</span>
+                <span className="text-binance-muted">
+                  {language === "vi" ? "Gỗ" : "Wood"}
+                </span>
               </div>
               <span className="text-binance-body font-semibold">
                 {healing.wood_needed >= 1_000_000
@@ -418,7 +422,9 @@ const HospitalHealingCard: React.FC<{
             <div className="flex items-center justify-between p-1 rounded bg-binance-card border border-binance-hairline">
               <div className="flex items-center gap-1">
                 <ResourceIcon resource="stone" size="xs" />
-                <span className="text-binance-muted">Stone</span>
+                <span className="text-binance-muted">
+                  {language === "vi" ? "Đá" : "Stone"}
+                </span>
               </div>
               <span className="text-binance-body font-semibold">
                 {healing.stone_needed >= 1_000_000
@@ -430,7 +436,9 @@ const HospitalHealingCard: React.FC<{
             <div className="flex items-center justify-between p-1 rounded bg-binance-card border border-binance-hairline">
               <div className="flex items-center gap-1">
                 <ResourceIcon resource="gold" size="xs" />
-                <span className="text-binance-muted">Gold</span>
+                <span className="text-binance-muted">
+                  {language === "vi" ? "Vàng" : "Gold"}
+                </span>
               </div>
               <span className="text-binance-body font-semibold">
                 {healing.gold_needed >= 1_000_000
@@ -442,7 +450,7 @@ const HospitalHealingCard: React.FC<{
 
           <div className="flex items-center justify-between text-[9px] font-mono text-binance-muted pt-1">
             <span>
-              Net Food:{" "}
+              {language === "vi" ? "Lương thực ròng:" : "Net Food:"}{" "}
               <span
                 className={
                   healing.net_food >= 0
@@ -455,7 +463,7 @@ const HospitalHealingCard: React.FC<{
               </span>
             </span>
             <span>
-              Net Gold:{" "}
+              {language === "vi" ? "Vàng ròng:" : "Net Gold:"}{" "}
               <span
                 className={
                   healing.net_gold >= 0
@@ -1163,7 +1171,6 @@ export const DashboardView: React.FC = () => {
       {/* 1. View Header */}
       <div className="flex items-center justify-between border-b border-binance-hairline pb-3">
         <div className="flex items-center gap-2.5">
-          <div className="w-2 h-2 rounded-xs bg-binance-yellowSolid" />
           <h1 className="text-xs sm:text-sm font-bold tracking-wider text-binance-body uppercase font-mono">
             {t("dashTitle")}
           </h1>

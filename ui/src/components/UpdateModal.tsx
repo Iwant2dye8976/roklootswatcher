@@ -1,5 +1,5 @@
 import React from "react";
-import { Download, RefreshCw, X, Sparkles, CheckCircle2 } from "lucide-react";
+import { Download, RefreshCw, X, CheckCircle2 } from "lucide-react";
 import { UpdateInfo, UpdateProgress } from "../types";
 
 interface UpdateModalProps {
@@ -38,9 +38,12 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
         {/* Header */}
         <div className="flex items-center justify-between px-5 py-4 border-b border-binance-hairline bg-binance-elevated/50">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-binance-yellow/15 border border-binance-yellow/30 flex items-center justify-center text-binance-yellow">
-              <Sparkles className="w-4 h-4" />
-            </div>
+            <img
+              src="./app_icon.png"
+              alt="Rise of Kingdoms - Loot Watcher"
+              className="w-8 h-8 rounded-lg object-cover border border-binance-hairline shrink-0"
+              draggable={false}
+            />
             <div>
               <h3 className="text-sm font-semibold text-binance-body tracking-tight">
                 {title}
@@ -50,14 +53,13 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
               </p>
             </div>
           </div>
-          {!isUpdating && (
-            <button
-              onClick={onClose}
-              className="p-1 rounded-lg text-binance-muted hover:text-binance-body hover:bg-binance-elevated transition"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          )}
+          <button
+            onClick={onClose}
+            title={isUpdating ? (isEn ? "Continue in background" : "Tiếp tục tải ẩn") : undefined}
+            className="p-1 rounded-lg text-binance-muted hover:text-binance-body hover:bg-binance-elevated transition cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
 
         {/* Release Notes */}
@@ -143,9 +145,18 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
               </button>
             </>
           ) : (
-            <div className="flex items-center gap-2.5 text-xs text-binance-body font-mono py-1.5 font-medium">
-              <RefreshCw className="w-4 h-4 animate-spin text-binance-yellowSolid" />
-              <span>{isEn ? "Downloading update, please wait..." : "Đang tải bản cập nhật, vui lòng đợi..."}</span>
+            <div className="w-full flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 text-xs text-binance-body font-mono py-1.5 font-medium">
+                <RefreshCw className="w-4 h-4 animate-spin text-binance-yellowSolid shrink-0" />
+                <span>{isEn ? "Downloading update, please wait..." : "Đang tải bản cập nhật, vui lòng đợi..."}</span>
+              </div>
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-4 py-2 rounded-lg text-xs font-semibold text-binance-body bg-binance-card hover:bg-binance-elevated border border-binance-hairline hover:border-binance-hairline/80 active:scale-[0.98] transition shadow-sm cursor-pointer shrink-0"
+              >
+                {isEn ? "Update in Background" : "Cập nhật ẩn"}
+              </button>
             </div>
           )}
         </div>

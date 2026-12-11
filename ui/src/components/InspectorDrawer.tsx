@@ -48,7 +48,6 @@ export const InspectorDrawer: React.FC = () => {
       <div className="space-y-4">
         <div className="flex items-center justify-between border-b border-binance-hairline pb-3">
           <div className="flex items-center gap-2">
-            <span className="w-2 h-2 rounded-xs bg-binance-yellowSolid" />
             <h3 className="font-mono text-xs font-semibold uppercase tracking-wider text-binance-body">
               {t("inspectorTitle")}
             </h3>

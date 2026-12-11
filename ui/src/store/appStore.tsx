@@ -116,6 +116,13 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({
   const [isUpdating, setIsUpdating] = useState<boolean>(false);
   const [checkingUpdate, setCheckingUpdate] = useState<boolean>(false);
   const startupCheckDoneRef = useRef<boolean>(false);
+  const lastUpdateCheckAtRef = useRef<number>(0);
+  const isUpdatingRef = useRef<boolean>(isUpdating);
+  isUpdatingRef.current = isUpdating;
+  const checkingUpdateRef = useRef<boolean>(checkingUpdate);
+  checkingUpdateRef.current = checkingUpdate;
+  const updateModalOpenRef = useRef<boolean>(updateModalOpen);
+  updateModalOpenRef.current = updateModalOpen;
 
   const pendingManualScanRef = useRef<boolean>(false);
   const languageRef = useRef<AppLanguage>(language);
@@ -391,23 +398,52 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({
         setUpdateProgress(p);
       }).then(register);
 
+      const runSilentUpdateCheck = async (respectCooldown: boolean) => {
+        if (!isMounted || checkingUpdateRef.current || isUpdatingRef.current || updateModalOpenRef.current) {
+          return;
+        }
+        const now = Date.now();
+        const UPDATE_CHECK_COOLDOWN_MS = 30 * 60 * 1000;
+        if (respectCooldown && now - lastUpdateCheckAtRef.current < UPDATE_CHECK_COOLDOWN_MS) {
+          return;
+        }
+        lastUpdateCheckAtRef.current = now;
+        try {
+          const info = await api.checkForUpdates();
+          if (!isMounted) return;
+          setUpdateInfo(info);
+          if (info.has_update) {
+            setUpdateModalOpen(true);
+          }
+        } catch {
+          // Silently ignore background network failure
+        }
+      };
+
       // Single auto-update check on startup (debounced 3.5s)
       if (!startupCheckDoneRef.current) {
         startupCheckDoneRef.current = true;
-        const timer = setTimeout(async () => {
-          if (!isMounted) return;
-          try {
-            const info = await api.checkForUpdates();
-            setUpdateInfo(info);
-            if (info.has_update) {
-              setUpdateModalOpen(true);
-            }
-          } catch {
-            // Silently ignore startup network failure
-          }
+        const timer = setTimeout(() => {
+          void runSilentUpdateCheck(false);
         }, 3500);
         cleanups.push(() => clearTimeout(timer));
       }
+
+      // Auto-check when re-opening/focusing the app window and periodically while running (30m cooldown)
+      const onWindowOpenOrFocus = () => {
+        if (document.visibilityState === "hidden") return;
+        void runSilentUpdateCheck(true);
+      };
+      const periodicTimer = setInterval(() => {
+        void runSilentUpdateCheck(true);
+      }, 30 * 60 * 1000);
+      window.addEventListener("focus", onWindowOpenOrFocus);
+      document.addEventListener("visibilitychange", onWindowOpenOrFocus);
+      cleanups.push(() => {
+        clearInterval(periodicTimer);
+        window.removeEventListener("focus", onWindowOpenOrFocus);
+        document.removeEventListener("visibilitychange", onWindowOpenOrFocus);
+      });
     }
 
     init();
@@ -421,6 +457,7 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({
   const checkForUpdates = useCallback(
     async (silent = false) => {
       setCheckingUpdate(true);
+      lastUpdateCheckAtRef.current = Date.now();
       try {
         const info = await api.checkForUpdates();
         setUpdateInfo(info);
