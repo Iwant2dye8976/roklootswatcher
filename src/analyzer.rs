@@ -608,10 +608,11 @@ pub fn compute_ap_economics(active_records: &[BattleRecord], vault_records: &[Ba
         0.0
     };
 
+    const AP_TIMELINE_DAYS: usize = 28;
     let today = current_date_vn();
-    let min_date = today - Duration::days(6);
+    let min_date = today - Duration::days((AP_TIMELINE_DAYS - 1) as i64);
     let min_epoch_sec = min_date.and_hms_opt(0, 0, 0).map(|dt| dt.and_utc().timestamp() - 7 * 3600);
-    let mut day_stats = [(0i64, 0i64); 7];
+    let mut day_stats = [(0i64, 0i64); AP_TIMELINE_DAYS];
 
     for r in vault_records {
         if !matches!(r.battle_type.as_str(), "motte" | "fort" | "barbarian") {
@@ -628,7 +629,7 @@ pub fn compute_ap_economics(active_records: &[BattleRecord], vault_records: &[Ba
         if let Some(d) = get_record_date_vn(r) {
             if d >= min_date && d <= today {
                 let day_idx = (d - min_date).num_days() as usize;
-                if day_idx < 7 {
+                if day_idx < AP_TIMELINE_DAYS {
                     day_stats[day_idx].0 += r.total_speedup_minutes();
                     day_stats[day_idx].1 += calculate_record_ap_cost(r);
                 }
@@ -636,10 +637,10 @@ pub fn compute_ap_economics(active_records: &[BattleRecord], vault_records: &[Ba
         }
     }
 
-    let mut daily_timeline = Vec::with_capacity(7);
+    let mut daily_timeline = Vec::with_capacity(AP_TIMELINE_DAYS);
     for (idx, stat) in day_stats.iter().enumerate() {
         let target_date = min_date + Duration::days(idx as i64);
-        let date_label = if idx == 6 {
+        let date_label = if idx == AP_TIMELINE_DAYS - 1 {
             "Today".to_string()
         } else {
             target_date.format("%d/%m").to_string()
@@ -1829,7 +1830,7 @@ mod tests {
         assert_eq!(stats.total_ap_consumed, 0);
         assert_eq!(stats.speedup_mins_per_1k_ap, 0.0);
         assert_eq!(stats.gems_per_1k_ap, 0.0);
-        assert_eq!(stats.daily_timeline.len(), 7);
+        assert_eq!(stats.daily_timeline.len(), 28);
         assert_eq!(stats.target_benchmarks.len(), 0);
     }
 
@@ -2108,9 +2109,9 @@ mod tests {
     #[test]
     fn test_ap_economics_timeline_today_label() {
         let econ = compute_ap_economics(&[], &[]);
-        assert_eq!(econ.daily_timeline.len(), 7);
-        assert_eq!(econ.daily_timeline[6].date_label, "Today");
-        for i in 0..6 {
+        assert_eq!(econ.daily_timeline.len(), 28);
+        assert_eq!(econ.daily_timeline[27].date_label, "Today");
+        for i in 0..27 {
             assert_ne!(econ.daily_timeline[i].date_label, "Today");
             assert!(econ.daily_timeline[i].date_label.contains('/'));
         }
