@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { memo, useEffect, useRef } from "react";
 import type { LbSpriteMeta } from "../../types";
 
 interface SpriteThumbnailProps {
@@ -7,7 +7,11 @@ interface SpriteThumbnailProps {
   size?: number;
 }
 
-export function SpriteThumbnail({ atlasImg, sprite, size = 56 }: SpriteThumbnailProps) {
+export const SpriteThumbnail = memo(function SpriteThumbnail({
+  atlasImg,
+  sprite,
+  size = 56,
+}: SpriteThumbnailProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
@@ -46,4 +50,4 @@ export function SpriteThumbnail({ atlasImg, sprite, size = 56 }: SpriteThumbnail
       style={{ width: size, height: size }}
     />
   );
-}
+});

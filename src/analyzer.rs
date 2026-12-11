@@ -122,52 +122,61 @@ pub fn parse_date_str(d_str: &str) -> Option<NaiveDate> {
     None
 }
 
+pub fn resolve_date_bounds(
+    start_date: Option<NaiveDate>,
+    end_date: Option<NaiveDate>,
+    days: Option<u32>,
+) -> (Option<NaiveDate>, Option<NaiveDate>) {
+    if let Some(d) = days {
+        if d > 0 {
+            let today = current_date_vn();
+            let start = today
+                - Duration::try_days((d - 1) as i64)
+                    .unwrap_or_else(|| Duration::days((d - 1) as i64));
+            return (Some(start), Some(today));
+        }
+    }
+    match (start_date, end_date) {
+        (Some(s), Some(e)) if s > e => (Some(e), Some(s)),
+        other => other,
+    }
+}
+
+pub fn record_in_date_bounds(
+    r: &BattleRecord,
+    s_date: Option<NaiveDate>,
+    e_date: Option<NaiveDate>,
+) -> bool {
+    if s_date.is_none() && e_date.is_none() {
+        return true;
+    }
+    let Some(d) = get_record_date_vn(r) else {
+        return false;
+    };
+    if let Some(s) = s_date {
+        if d < s {
+            return false;
+        }
+    }
+    if let Some(e) = e_date {
+        if d > e {
+            return false;
+        }
+    }
+    true
+}
+
 pub fn filter_records_by_date<'a>(
     records: impl IntoIterator<Item = &'a BattleRecord>,
     start_date: Option<NaiveDate>,
     end_date: Option<NaiveDate>,
     days: Option<u32>,
 ) -> Vec<BattleRecord> {
-    let (s_date, e_date) = if let Some(d) = days {
-        if d > 0 {
-            let today = current_date_vn();
-            let start = today - Duration::try_days((d - 1) as i64).unwrap_or_else(|| Duration::days((d - 1) as i64));
-            (Some(start), Some(today))
-        } else {
-            (start_date, end_date)
-        }
-    } else {
-        match (start_date, end_date) {
-            (Some(s), Some(e)) => {
-                if s > e {
-                    (Some(e), Some(s))
-                } else {
-                    (Some(s), Some(e))
-                }
-            }
-            (s, e) => (s, e),
-        }
-    };
+    let (s_date, e_date) = resolve_date_bounds(start_date, end_date, days);
 
     records
         .into_iter()
-        .filter(|r| {
-            if let Some(d) = get_record_date_vn(r) {
-                if let Some(s) = s_date {
-                    if d < s {
-                        return false;
-                    }
-                }
-                if let Some(e) = e_date {
-                    if d > e {
-                        return false;
-                    }
-                }
-                true
-            } else {
-                false
-            }
-        })
+        .filter(|r| record_in_date_bounds(r, s_date, e_date))
         .cloned()
         .collect()
 }
@@ -462,11 +471,10 @@ pub fn compute_ap_economics(active_records: &[BattleRecord], vault_records: &[Ba
         .chain(active_records.iter())
         .filter(|r| r.battle_type == "fort_combat" && r.severely_wounded_taken > 0)
         .collect();
-    // Sort by time_raw for fast matching
-    fort_combats.sort_by_key(|r| r.time_raw);
-    fort_combats.dedup_by_key(|r| (&r.mail_id, r.time_raw));
+    fort_combats.sort_by(|a, b| a.time_raw.cmp(&b.time_raw).then_with(|| a.mail_id.cmp(&b.mail_id)));
+    fort_combats.dedup_by(|a, b| a.time_raw == b.time_raw && a.mail_id == b.mail_id);
 
-    let mut matched_combat_indices = std::collections::HashSet::new();
+    let mut matched_combat = vec![false; fort_combats.len()];
 
     struct TargetAccumulator {
         battle_type: String,
@@ -505,31 +513,51 @@ pub fn compute_ap_economics(active_records: &[BattleRecord], vault_records: &[Ba
             // Find paired fort_combat record with closest time within +/- 10 seconds (10,000,000 micros)
             let mut best_match: Option<(usize, &BattleRecord)> = None;
             let mut best_diff = i64::MAX;
+            let clean_r_acc = r.account_id.strip_prefix("player_").unwrap_or(&r.account_id).trim();
 
-            for (idx, fc) in fort_combats.iter().enumerate() {
-                if matched_combat_indices.contains(&idx) {
-                    continue;
-                }
-                let clean_r_acc = r.account_id.strip_prefix("player_").unwrap_or(&r.account_id).trim();
-                let clean_fc_acc = fc.account_id.strip_prefix("player_").unwrap_or(&fc.account_id).trim();
-                if !clean_r_acc.is_empty() && !clean_fc_acc.is_empty() && clean_r_acc != clean_fc_acc {
-                    continue;
-                }
-
-                if r.time_raw > 0 && fc.time_raw > 0 {
+            if r.time_raw > 0 {
+                let min_t = r.time_raw.saturating_sub(10_000_000).max(1);
+                let max_t = r.time_raw.saturating_add(10_000_000);
+                let lo = fort_combats.partition_point(|fc| fc.time_raw < min_t);
+                for (offset, fc) in fort_combats[lo..].iter().enumerate() {
+                    if fc.time_raw > max_t {
+                        break;
+                    }
+                    let idx = lo + offset;
+                    if matched_combat[idx] {
+                        continue;
+                    }
+                    let clean_fc_acc = fc.account_id.strip_prefix("player_").unwrap_or(&fc.account_id).trim();
+                    if !clean_r_acc.is_empty() && !clean_fc_acc.is_empty() && clean_r_acc != clean_fc_acc {
+                        continue;
+                    }
                     let diff = (r.time_raw - fc.time_raw).abs();
-                    if diff <= 10_000_000 && diff < best_diff {
+                    if diff < best_diff {
                         best_diff = diff;
                         best_match = Some((idx, fc));
                     }
-                } else if !r.time_vn.is_empty() && r.time_vn == fc.time_vn {
-                    best_match = Some((idx, fc));
-                    break;
+                }
+            } else if !r.time_vn.is_empty() {
+                for (idx, fc) in fort_combats.iter().enumerate() {
+                    if fc.time_raw > 0 {
+                        break;
+                    }
+                    if matched_combat[idx] {
+                        continue;
+                    }
+                    let clean_fc_acc = fc.account_id.strip_prefix("player_").unwrap_or(&fc.account_id).trim();
+                    if !clean_r_acc.is_empty() && !clean_fc_acc.is_empty() && clean_r_acc != clean_fc_acc {
+                        continue;
+                    }
+                    if r.time_vn == fc.time_vn {
+                        best_match = Some((idx, fc));
+                        break;
+                    }
                 }
             }
 
             if let Some((idx, fc)) = best_match {
-                matched_combat_indices.insert(idx);
+                matched_combat[idx] = true;
                 (fc.severely_wounded_taken, fc.troop_tier_breakdown())
             } else {
                 (0, (0, 0))
@@ -718,10 +746,13 @@ pub fn compute_ap_economics(active_records: &[BattleRecord], vault_records: &[Ba
     }
 }
 
-pub fn aggregate_troop_combat_stats(records: &[BattleRecord]) -> Vec<TroopCombatStats> {
+pub fn aggregate_troop_combat_stats<T: std::borrow::Borrow<BattleRecord>>(
+    records: &[T],
+) -> Vec<TroopCombatStats> {
     let mut map: HashMap<(u32, u32, String, String, String), TroopCombatStats> = HashMap::new();
 
-    for rec in records {
+    for rec_ref in records {
+        let rec = rec_ref.borrow();
         if rec.battle_type != "pvp" {
             continue;
         }
@@ -955,9 +986,13 @@ pub fn record_hour_vn(r: &BattleRecord) -> Option<u32> {
     }
 }
 
-pub fn compute_pvp_dashboard_analytics(records: &[BattleRecord], is_single_day: bool) -> PvpDashboardStats {
+pub fn compute_pvp_dashboard_analytics<T: std::borrow::Borrow<BattleRecord>>(
+    records: &[T],
+    is_single_day: bool,
+) -> PvpDashboardStats {
     let pvp_records: Vec<&BattleRecord> = records
         .iter()
+        .map(|r| r.borrow())
         .filter(|r| r.battle_type == "pvp")
         .collect();
 
@@ -996,8 +1031,7 @@ pub fn compute_pvp_dashboard_analytics(records: &[BattleRecord], is_single_day: 
         ((total_dealt as f64 / total_taken as f64) * 100.0 * 10.0).round() / 10.0
     };
 
-    let pvp_cloned: Vec<BattleRecord> = pvp_records.iter().map(|&r| r.clone()).collect();
-    let troop_trades = aggregate_troop_combat_stats(&pvp_cloned);
+    let troop_trades = aggregate_troop_combat_stats(&pvp_records);
     let top_march = troop_trades.into_iter().next();
 
     let mut timeline: Vec<PvpTimelinePoint> = Vec::new();
@@ -1209,8 +1243,8 @@ pub struct HealingSummary {
     pub rss_coverage_pct: f64,
 }
 
-pub fn compute_healing_summary(
-    records: &[BattleRecord],
+pub fn compute_healing_summary<T: std::borrow::Borrow<BattleRecord>>(
+    records: &[T],
     healing_speed_bonus: f64,
     alliance_helps_count: u32,
     vip_level: u32,
@@ -1237,7 +1271,8 @@ pub fn compute_healing_summary(
     let mut farmed_stone = 0i64;
     let mut farmed_gold = 0i64;
 
-    for r in records {
+    for r_ref in records {
+        let r = r_ref.borrow();
         farmed_heal_mins += r.heal_speedup_minutes();
         farmed_univ_mins += r.univ_speedup_minutes();
         let rss = r.total_resources_breakdown();

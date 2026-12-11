@@ -687,6 +687,139 @@ fn test_reconcile_sync_worker_config_does_not_resurrect_logged_out_tokens() {
     assert!(guard.cloud_auth.last_synced.is_none());
 }
 
+#[test]
+fn test_bench_dashboard_vault_and_sync_hot_paths() {
+    use std::time::Instant;
+
+    let temp_dir = std::env::temp_dir().join(format!("rok_perf_bench_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    std::fs::create_dir_all(&temp_dir).unwrap();
+
+    let (tx_ui, _rx_ui) = std::sync::mpsc::channel();
+    let watcher = RoKMailWatcher::new(
+        Some(temp_dir.clone()),
+        Some(temp_dir.clone()),
+        FilterMode::AllTargets,
+        LootCatalog::empty(),
+        tx_ui,
+    );
+
+    let mut records = Vec::with_capacity(5_000);
+    for i in 0..5_000usize {
+        let btype = match i % 4 {
+            0 => "fort",
+            1 => "barbarian",
+            2 => "motte",
+            _ => "pvp",
+        };
+        let mut rec = make_today_record(
+            &format!("perf_{}", i),
+            &format!("uid_{}", i % 4),
+            &format!("Player_{}", i % 4),
+            btype,
+            &format!("Target Lvl {}", (i % 25) + 1),
+            vec![
+                make_drop(1, 5, (i % 50) as i64 * 10, "Đá quý", "Gems", "Tài Nguyên"),
+                make_drop(2, 9, (i % 10) as i64 * 60, "Tăng tốc", "Speedup", "Tăng Tốc"),
+            ],
+        );
+        rec.time_raw += (i as i64) * 1_000_000;
+        if btype == "pvp" {
+            rec.pvp_combat_type = "open-field".to_string();
+            rec.kp_gained = 12_500.0;
+            rec.kp_lost = 4_200.0;
+            rec.severely_wounded_taken = 350;
+        }
+        records.push(rec);
+    }
+
+    // Populate vault DB + watcher cache
+    {
+        let mut v = watcher.vault.write().unwrap();
+        v.upsert_batch(records.clone());
+    }
+    watcher.invalidate_records_cache();
+    let _ = watcher.recompute_filtered_records_and_stats();
+
+    // 1. get_latest_records(5)
+    let t0 = Instant::now();
+    for _ in 0..20 {
+        let latest = crate::analyzer::get_latest_records(&records, 5);
+        assert_eq!(latest.len(), 5);
+    }
+    println!("\n[BENCH-REL] get_latest_records (5,000, top 5): {:?}", t0.elapsed() / 20);
+
+    // 2. get_filtered_pvp_records + get_filtered_healing_records + compute vs zero-clone single-pass
+    let t1 = Instant::now();
+    for _ in 0..10 {
+        let pvp = watcher.get_filtered_pvp_records();
+        let heal = watcher.get_filtered_healing_records(FilterMode::AllTargets);
+        let _pvp_sum = crate::analyzer::compute_pvp_dashboard_analytics(&pvp, true);
+        let _heal_sum = crate::analyzer::compute_healing_summary(&heal, 0.85, 30, 0);
+    }
+    println!("[BENCH-REL] filtered_pvp + filtered_healing + analytics (5,000): {:?}", t1.elapsed() / 10);
+
+    let t1b = Instant::now();
+    for _ in 0..10 {
+        let (_pvp_sum, _cnt, _heal_sum) =
+            watcher.compute_pvp_and_healing_summaries(FilterMode::AllTargets, true, 0.85, 30, 0);
+    }
+    println!("[BENCH-REL] zero-clone compute_pvp_and_healing_summaries (5,000): {:?}", t1b.elapsed() / 10);
+
+    // 3. get_sync_counts (called every 2s by cloud monitor)
+    let t2 = Instant::now();
+    {
+        let v = watcher.vault.read().unwrap();
+        for _ in 0..100 {
+            let (tot, unsynced) = v.get_sync_counts().unwrap();
+            assert_eq!(tot, 5_000);
+            assert_eq!(unsynced, 5_000);
+        }
+    }
+    println!("[BENCH-REL] get_sync_counts (5,000 rows): {:?}", t2.elapsed() / 100);
+
+    // 4. find_rok_window() (called every 100ms by overlay_mgr)
+    let t3 = Instant::now();
+    for _ in 0..50 {
+        let _ = crate::overlay_tracker::find_rok_window();
+    }
+    println!("[BENCH-REL] find_rok_window (single poll): {:?}", t3.elapsed() / 50);
+
+    // 5. compute_ap_economics with 1,500 forts + 1,500 fort_combat records
+    let mut ap_recs = Vec::with_capacity(3_000);
+    for i in 0..1_500usize {
+        let mut f = make_today_record(
+            &format!("f_{}", i),
+            "uid_1",
+            "Player_1",
+            "fort",
+            "Barbarian Fort Lvl 5",
+            vec![make_drop(2, 9, 5, "Tăng tốc", "Speedup", "Tăng Tốc")],
+        );
+        f.time_raw += (i as i64) * 60_000_000;
+        let mut fc = make_today_record(
+            &format!("fc_{}", i),
+            "uid_1",
+            "Player_1",
+            "fort_combat",
+            "Barbarian Fort Lvl 5",
+            vec![],
+        );
+        fc.time_raw = f.time_raw + 2_000_000;
+        fc.severely_wounded_taken = 400;
+        ap_recs.push(f);
+        ap_recs.push(fc);
+    }
+    let t4 = Instant::now();
+    for _ in 0..5 {
+        let ap = crate::analyzer::compute_ap_economics(&ap_recs, &ap_recs);
+        assert_eq!(ap.total_ap_consumed, 1_500 * 150);
+    }
+    println!("[BENCH-REL] compute_ap_economics (1,500 forts + 1,500 fort_combat): {:?}", t4.elapsed() / 5);
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
 
 
 

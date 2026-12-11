@@ -883,15 +883,13 @@ impl MailVault {
 
     pub fn get_sync_counts(&self) -> rusqlite::Result<(usize, usize)> {
         let conn = self.conn();
-        conn.query_row(
-            "SELECT COUNT(*), COUNT(CASE WHEN synced_at IS NULL THEN 1 END) FROM battle_records",
-            [],
-            |row| {
-                let total: i64 = row.get(0)?;
-                let unsynced: i64 = row.get(1)?;
-                Ok((total as usize, unsynced as usize))
-            },
-        )
+        let total: i64 = conn
+            .prepare_cached("SELECT COUNT(*) FROM battle_records")?
+            .query_row([], |row| row.get(0))?;
+        let unsynced: i64 = conn
+            .prepare_cached("SELECT COUNT(*) FROM battle_records WHERE synced_at IS NULL")?
+            .query_row([], |row| row.get(0))?;
+        Ok((total as usize, unsynced as usize))
     }
 
     pub fn get_cloud_user_id(&self) -> rusqlite::Result<Option<String>> {

@@ -860,6 +860,77 @@ impl RoKMailWatcher {
         }
     }
 
+    pub fn compute_pvp_and_healing_summaries(
+        &self,
+        mode: FilterMode,
+        is_single_day: bool,
+        healing_speed_bonus: f64,
+        alliance_helps_count: u32,
+        vip_level: u32,
+    ) -> (crate::analyzer::PvpDashboardStats, usize, crate::analyzer::HealingSummary) {
+        let all = self.get_or_load_all_records();
+        let s = *self.start_date.read().unwrap_or_else(|e| e.into_inner());
+        let e_date = *self.end_date.read().unwrap_or_else(|e| e.into_inner());
+        let d = *self.days.read().unwrap_or_else(|e| e.into_inner());
+        let (s_bound, e_bound) = crate::analyzer::resolve_date_bounds(s, e_date, d);
+
+        let selected_account = self.get_selected_account();
+        let main_uids = self.get_main_account_uids();
+        let ignore_non_main = self.get_ignore_non_main_reports();
+        let clean_sel = selected_account
+            .as_deref()
+            .map(|sel| sel.strip_prefix("player_").unwrap_or(sel).trim());
+
+        let mut pvp_refs: Vec<&BattleRecord> = Vec::new();
+        let mut heal_refs: Vec<&BattleRecord> = Vec::new();
+
+        for r in all.iter() {
+            let matches_acc = if let Some(sel) = clean_sel {
+                let clean_r = r.account_id.strip_prefix("player_").unwrap_or(&r.account_id).trim();
+                clean_r == sel
+            } else if ignore_non_main && !main_uids.is_empty() {
+                let clean_r = r.account_id.strip_prefix("player_").unwrap_or(&r.account_id).trim();
+                !clean_r.is_empty()
+                    && main_uids.iter().any(|u| {
+                        let clean_u = u.strip_prefix("player_").unwrap_or(u).trim();
+                        clean_u == clean_r
+                    })
+            } else {
+                true
+            };
+            if !matches_acc || !crate::analyzer::record_in_date_bounds(r, s_bound, e_bound) {
+                continue;
+            }
+            let is_pvp = r.battle_type == "pvp";
+            if is_pvp {
+                pvp_refs.push(r);
+            }
+            let matches_heal = match mode {
+                FilterMode::PvP => is_pvp,
+                FilterMode::Motte => r.battle_type == "motte",
+                FilterMode::Barbarian => r.battle_type == "barbarian",
+                FilterMode::Fort => r.battle_type == "fort" || r.battle_type == "fort_combat",
+                FilterMode::AllForts => matches!(r.battle_type.as_str(), "motte" | "fort" | "fort_combat"),
+                FilterMode::AllTargets => matches!(r.battle_type.as_str(), "motte" | "fort" | "fort_combat" | "barbarian"),
+                FilterMode::AllRewards => !is_pvp,
+                FilterMode::Gathering => false,
+            };
+            if matches_heal {
+                heal_refs.push(r);
+            }
+        }
+
+        let pvp_count = pvp_refs.len();
+        let pvp_stats = crate::analyzer::compute_pvp_dashboard_analytics(&pvp_refs, is_single_day);
+        let healing_summary = crate::analyzer::compute_healing_summary(
+            &heal_refs,
+            healing_speed_bonus,
+            alliance_helps_count,
+            vip_level,
+        );
+        (pvp_stats, pvp_count, healing_summary)
+    }
+
     pub fn get_active_count(&self) -> usize {
         self.active_records.read().unwrap_or_else(|e| e.into_inner()).len()
     }

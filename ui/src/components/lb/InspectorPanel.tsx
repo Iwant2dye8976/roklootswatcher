@@ -139,6 +139,7 @@ export function InspectorPanel({
                 key={sp.pathId}
                 type="button"
                 onClick={() => onSelectSprite(isSelected ? null : sp.pathId)}
+                style={{ contentVisibility: "auto", containIntrinsicSize: "auto 62px" }}
                 className={`flex items-center gap-2 p-2 rounded-md border text-left min-w-0 transition ${
                   isSelected
                     ? "border-binance-yellow bg-binance-yellow/15"

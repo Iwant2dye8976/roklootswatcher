@@ -237,38 +237,51 @@ pub fn open_lb_file_impl(
             }
         }
 
-        for (name, slice) in serialized_nodes {
-            let (textures, sprites) =
-                inspect_serialized_bytes(slice, name, &res_map, &bundle.header.engine_version)?;
+        let parsed_nodes = serialized_nodes
+            .par_iter()
+            .map(|&(name, slice)| {
+                inspect_serialized_bytes(slice, name, &res_map, &bundle.header.engine_version)
+            })
+            .collect::<Result<Vec<_>, String>>()?;
 
-            let mut sprite_counts: HashMap<String, usize> = HashMap::new();
+        let mut sprite_counts: HashMap<i64, usize> = HashMap::new();
+        let mut all_textures = Vec::new();
+        for (textures, sprites) in parsed_nodes {
             for sp in &sprites {
-                let tid = sp.texture_path_id.to_string();
-                *sprite_counts.entry(tid.clone()).or_insert(0) += 1;
+                *sprite_counts.entry(sp.texture_path_id).or_insert(0) += 1;
                 sprite_metas.push(LbSpriteMeta {
                     path_id: sp.path_id.to_string(),
                     name: sp.name.clone(),
-                    texture_path_id: tid,
+                    texture_path_id: sp.texture_path_id.to_string(),
                     x: sp.x,
                     y: sp.y,
                     width: sp.width,
                     height: sp.height,
                 });
             }
+            all_textures.extend(textures);
+        }
 
-            for tex in textures {
-                let tid = tex.path_id.to_string();
+        let encoded = all_textures
+            .into_par_iter()
+            .map(|tex| {
                 let data_url = to_data_url(&tex.image)?;
-                texture_metas.push(LbTextureMeta {
-                    path_id: tid.clone(),
-                    name: tex.name,
-                    width: tex.image.width(),
-                    height: tex.image.height(),
-                    data_url,
-                    sprite_count: *sprite_counts.get(&tid).unwrap_or(&0),
-                });
-                original_textures.insert(tid, tex.image);
-            }
+                Ok((tex, data_url))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+
+        for (tex, data_url) in encoded {
+            let tid = tex.path_id.to_string();
+            let sprite_count = *sprite_counts.get(&tex.path_id).unwrap_or(&0);
+            texture_metas.push(LbTextureMeta {
+                path_id: tid.clone(),
+                name: tex.name,
+                width: tex.image.width(),
+                height: tex.image.height(),
+                data_url,
+                sprite_count,
+            });
+            original_textures.insert(tid, tex.image);
         }
     }
 
@@ -912,6 +925,62 @@ mod tests {
 
         let loaded = image::open(&out).unwrap().to_rgba8();
         assert_eq!(*loaded.get_pixel(0, 0), Rgba([10, 20, 30, 255]));
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_bench_lb_studio_open_and_batch_extract() {
+        use std::time::Instant;
+        let tmp_dir = std::env::temp_dir().join(format!("rok_lb_perf_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        fs::create_dir_all(&tmp_dir).unwrap();
+
+        // Build a 4-texture 512x512 gradient bundle (non-uniform pixels so PNG compression works realistically)
+        let mut grad = RgbaImage::new(512, 512);
+        for (x, y, px) in grad.enumerate_pixels_mut() {
+            *px = Rgba([(x % 256) as u8, (y % 256) as u8, ((x ^ y) % 256) as u8, 255]);
+        }
+
+        let mut nodes = Vec::new();
+        for i in 0..4i64 {
+            let sf = build_minimal_serialized_texture(100 + i, &format!("atlas_{i}"), &grad);
+            nodes.push((format!("CAB-tex-{i}"), 4u32, sf));
+        }
+        let header = BundleHeader {
+            format: 6,
+            player_version: "5.x.x".to_string(),
+            engine_version: "2022.3.10f1".to_string(),
+            size: 0,
+            compressed_size: 0,
+            uncompressed_size: 0,
+            flags: 0x42,
+            blocks_info_offset: 0,
+        };
+        let bundle_bytes = build_unityfs_bundle(&header, &nodes);
+        let lb_path = tmp_dir.join("multi_atlas.lb");
+        fs::write(&lb_path, &bundle_bytes).unwrap();
+
+        let t0 = Instant::now();
+        for _ in 0..3 {
+            let state = Mutex::new(LoadedBundle::default());
+            let summary = open_lb_file_impl(lb_path.to_str().unwrap(), &state).unwrap();
+            assert_eq!(summary.textures.len(), 4);
+        }
+        println!("\n[BENCH-REL] lb_open_file (4x 512x512 textures): {:?}", t0.elapsed() / 3);
+
+        let out_dir = tmp_dir.join("batch_out");
+        let t1 = Instant::now();
+        let res = batch_extract_impl(
+            vec![lb_path.to_string_lossy().to_string()],
+            out_dir.to_string_lossy().to_string(),
+            4,
+            true,
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(res.pngs_saved, 4);
+        println!("[BENCH-REL] lb_batch_extract (4x 512x512 textures): {:?}", t1.elapsed());
+
         let _ = fs::remove_dir_all(&tmp_dir);
     }
 }

@@ -1,9 +1,9 @@
 use serde::{Deserialize, Serialize};
 use crate::analyzer::ApEconomics;
 use crate::model::{
-    get_item_converted_display_for_lang, AppLanguage, AppTheme, BattleRecord, CloseBehavior,
-    DateFilterPreset, FilterMode, OverlayConfig, OverlayDisplayMode, OverlayFadeStyle,
-    PinnedItemKey, SpeedupUnit,
+    get_item_conversion, get_item_converted_display_for_lang, AppLanguage, AppTheme, BattleRecord,
+    CloseBehavior, ConvertedValue, DateFilterPreset, FilterMode, OverlayConfig, OverlayDisplayMode,
+    OverlayFadeStyle, PinnedItemKey, SpeedupUnit,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -237,38 +237,93 @@ impl BattleRecordDto {
         help_count: u32,
         vip_level: u32,
     ) -> Self {
-        let cry = r.crystal_quantity();
-        let univ_mins = r.univ_speedup_minutes();
-        let train_mins = r.training_speedup_minutes();
-        let heal_mins = r.heal_speedup_minutes();
-        let rss_breakdown = r.total_resources_breakdown();
-        let total_rss = rss_breakdown.total_rss_val();
-        let choice_packs = rss_breakdown.choice_packs;
-        let tome_exp = r.total_exp_value();
-        let books = r.item_quantity(2, 109);
-        let arrows = r.item_quantity(2, 145);
-        let gems = r.compute_gems();
+        let (
+            cry,
+            univ_mins,
+            train_mins,
+            heal_mins,
+            total_rss,
+            choice_packs,
+            tome_exp,
+            books,
+            arrows,
+            gems,
+            items_dto,
+        ) = if r.items.is_empty() {
+            let rss_breakdown = r.total_resources_breakdown();
+            (
+                r.crystal_quantity(),
+                r.univ_speedup_minutes(),
+                r.training_speedup_minutes(),
+                r.heal_speedup_minutes(),
+                rss_breakdown.total_rss_val(),
+                rss_breakdown.choice_packs,
+                r.total_exp_value(),
+                r.item_quantity(2, 109),
+                r.item_quantity(2, 145),
+                r.compute_gems(),
+                Vec::new(),
+            )
+        } else {
+            let mut cry = 0i64;
+            let mut univ_mins = 0i64;
+            let mut train_mins = 0i64;
+            let mut heal_mins = 0i64;
+            let mut food_val = 0i64;
+            let mut wood_val = 0i64;
+            let mut stone_val = 0i64;
+            let mut gold_val = 0i64;
+            let mut choice_val = 0i64;
+            let mut choice_packs = 0i64;
+            let mut tome_exp = 0i64;
+            let mut books = 0i64;
+            let mut arrows = 0i64;
+            let mut gems = 0i64;
 
-        Self {
-            id: r.mail_id.clone(),
-            file_name: r.filename.clone(),
-            time_raw: r.time_raw,
-            time_vn: r.time_vn.clone(),
-            time_utc: r.time_utc.clone(),
-            target: r.target.clone(),
-            target_level: r.target_level.clone(),
-            battle_type: r.battle_type.clone(),
-            damage_pct: r.damage_pct,
-            plunder_tier: r.plunder_tier,
-            talent_add: r.talent_add,
-            pos_x: r.pos_x,
-            pos_y: r.pos_y,
-            account_uid: r.account_id.clone(),
-            account_name: r.player_name.clone(),
-            items: r
+            let items_dto: Vec<LootItemDto> = r
                 .items
                 .iter()
                 .map(|it| {
+                    if (it.itype == 1 && it.sub_type == 9)
+                        || it.name_vi.contains("Pha Lê")
+                        || it.name_en.contains("Crystal")
+                    {
+                        cry += it.value;
+                    }
+                    if it.itype == 2 && it.sub_type == 109 {
+                        books += it.value;
+                    } else if it.itype == 2 && it.sub_type == 145 {
+                        arrows += it.value;
+                    }
+                    let conv = get_item_conversion(it.itype, it.sub_type);
+                    match conv {
+                        ConvertedValue::Speedup { category: "Đa Năng", minutes } => {
+                            univ_mins += it.value * minutes;
+                        }
+                        ConvertedValue::Speedup { category: "Huấn Luyện", minutes } => {
+                            train_mins += it.value * minutes;
+                        }
+                        ConvertedValue::Speedup { category: "Chữa Lành", minutes } => {
+                            heal_mins += it.value * minutes;
+                        }
+                        ConvertedValue::Resource { kind, multiplier } => {
+                            let val = it.value * multiplier;
+                            match kind {
+                                crate::model::ResourceKind::Food => food_val += val,
+                                crate::model::ResourceKind::Wood => wood_val += val,
+                                crate::model::ResourceKind::Stone => stone_val += val,
+                                crate::model::ResourceKind::Gold => gold_val += val,
+                                crate::model::ResourceKind::ChoicePack => {
+                                    choice_val += val;
+                                    choice_packs += it.value;
+                                }
+                            }
+                        }
+                        ConvertedValue::Exp(mult) => tome_exp += it.value * mult,
+                        ConvertedValue::Gem(mult) => gems += it.value * mult,
+                        _ => {}
+                    }
+
                     let icon = it.sprites.first().cloned().or_else(|| {
                         if !it.pic.is_empty() {
                             Some(it.pic.clone())
@@ -302,7 +357,44 @@ impl BattleRecordDto {
                         sprites: it.sprites.clone(),
                     }
                 })
-                .collect(),
+                .collect();
+
+            if cry == 0 {
+                cry = r.item_totals.get("Pha Lê").copied().unwrap_or(0);
+            }
+            let total_rss = food_val + wood_val + stone_val + gold_val + choice_val;
+            (
+                cry,
+                univ_mins,
+                train_mins,
+                heal_mins,
+                total_rss,
+                choice_packs,
+                tome_exp,
+                books,
+                arrows,
+                gems,
+                items_dto,
+            )
+        };
+
+        Self {
+            id: r.mail_id.clone(),
+            file_name: r.filename.clone(),
+            time_raw: r.time_raw,
+            time_vn: r.time_vn.clone(),
+            time_utc: r.time_utc.clone(),
+            target: r.target.clone(),
+            target_level: r.target_level.clone(),
+            battle_type: r.battle_type.clone(),
+            damage_pct: r.damage_pct,
+            plunder_tier: r.plunder_tier,
+            talent_add: r.talent_add,
+            pos_x: r.pos_x,
+            pos_y: r.pos_y,
+            account_uid: r.account_id.clone(),
+            account_name: r.player_name.clone(),
+            items: items_dto,
             display_target: Some(r.display_target(lang)),
             crystals: (cry > 0).then_some(cry),
             speedup_univ_mins: (univ_mins > 0).then_some(univ_mins),

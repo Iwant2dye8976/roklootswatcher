@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, Eye, EyeOff, Maximize2, Search, ZoomIn, ZoomOut } from "lucide-react";
 import type { AppLanguage, LbSpriteMeta, LbTextureMeta } from "../../types";
 import { useI18n } from "../../i18n";
@@ -14,6 +14,73 @@ interface AtlasViewerProps {
   onSelectTexture: (textureId: string) => void;
   onSelectSprite: (spriteId: string | null) => void;
 }
+
+interface AtlasSpriteBoxesProps {
+  sprites: LbSpriteMeta[];
+  selectedSpriteId: string | null;
+  stagedIds: Set<string>;
+  zoom: number;
+  onHoverSprite: (sp: LbSpriteMeta | null) => void;
+  onSelectSprite: (spriteId: string | null) => void;
+}
+
+const AtlasSpriteBoxes = memo(function AtlasSpriteBoxes({
+  sprites,
+  selectedSpriteId,
+  stagedIds,
+  zoom,
+  onHoverSprite,
+  onSelectSprite,
+}: AtlasSpriteBoxesProps) {
+  const borderWidth = Math.max(1, Math.round(2 / zoom));
+  return (
+    <>
+      {sprites.map((sp) => {
+        const isSelected = sp.pathId === selectedSpriteId;
+        const isStaged = stagedIds.has(sp.pathId);
+        const borderColor = isSelected
+          ? "#fcd535"
+          : isStaged
+            ? "#0ecb81"
+            : "rgba(148, 163, 184, 0.35)";
+        return (
+          <button
+            key={sp.pathId}
+            type="button"
+            aria-label={`${sp.name} (${sp.width}x${sp.height})`}
+            onMouseEnter={() => onHoverSprite(sp)}
+            onMouseLeave={() => onHoverSprite(null)}
+            onClick={(e) => {
+              e.stopPropagation();
+              onSelectSprite(sp.pathId);
+            }}
+            className={
+              isSelected || isStaged
+                ? ""
+                : "hover:!border-[#3b82f6] hover:!bg-blue-500/15"
+            }
+            style={{
+              position: "absolute",
+              left: sp.x,
+              top: sp.y,
+              width: sp.width,
+              height: sp.height,
+              padding: 0,
+              border: `${borderWidth}px solid ${borderColor}`,
+              background: isSelected
+                ? "rgba(252, 213, 53, 0.2)"
+                : isStaged
+                  ? "rgba(14, 203, 129, 0.16)"
+                  : "transparent",
+              cursor: "pointer",
+              outline: "none",
+            }}
+          />
+        );
+      })}
+    </>
+  );
+});
 
 export function AtlasViewer({
   language,
@@ -293,52 +360,16 @@ export function AtlasViewer({
               }}
             />
 
-            {showBoxes &&
-              sprites.map((sp) => {
-                const isSelected = sp.pathId === selectedSpriteId;
-                const isStaged = stagedIds.has(sp.pathId);
-                const isHovered = hoveredSprite?.pathId === sp.pathId;
-                const borderColor = isSelected
-                  ? "#fcd535"
-                  : isStaged
-                    ? "#0ecb81"
-                    : isHovered
-                      ? "#3b82f6"
-                      : "rgba(148, 163, 184, 0.35)";
-                return (
-                  <button
-                    key={sp.pathId}
-                    type="button"
-                    aria-label={`${sp.name} (${sp.width}x${sp.height})`}
-                    onMouseEnter={() => setHoveredSprite(sp)}
-                    onMouseLeave={() =>
-                      setHoveredSprite((cur) => (cur?.pathId === sp.pathId ? null : cur))
-                    }
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onSelectSprite(sp.pathId);
-                    }}
-                    style={{
-                      position: "absolute",
-                      left: sp.x,
-                      top: sp.y,
-                      width: sp.width,
-                      height: sp.height,
-                      padding: 0,
-                      border: `${Math.max(1, Math.round(2 / zoom))}px solid ${borderColor}`,
-                      background: isSelected
-                        ? "rgba(252, 213, 53, 0.2)"
-                        : isStaged
-                          ? "rgba(14, 203, 129, 0.16)"
-                          : isHovered
-                            ? "rgba(59, 130, 246, 0.14)"
-                            : "transparent",
-                      cursor: "pointer",
-                      outline: "none",
-                    }}
-                  />
-                );
-              })}
+            {showBoxes && (
+              <AtlasSpriteBoxes
+                sprites={sprites}
+                selectedSpriteId={selectedSpriteId}
+                stagedIds={stagedIds}
+                zoom={zoom}
+                onHoverSprite={setHoveredSprite}
+                onSelectSprite={onSelectSprite}
+              />
+            )}
           </div>
         ) : (
           <div className="h-full flex items-center justify-center text-xs text-binance-muted px-6 text-center">

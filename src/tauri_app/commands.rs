@@ -87,13 +87,24 @@ pub fn reconcile_sync_worker_config(
     sync_worker: &crate::cloud_sync::SyncWorkerHandle,
     config_mutex: &std::sync::Mutex<AppConfig>,
 ) {
-    let mut rotated_tokens: Option<(String, String)> = None;
-    let mut worker_last_sync: Option<String> = None;
+    let (has_tokens, worker_last_sync) = match sync_worker.state.read() {
+        Ok(s) => (s.new_tokens.is_some(), s.last_sync_time.clone()),
+        Err(_) => return,
+    };
 
-    if let Ok(mut s) = sync_worker.state.write() {
-        rotated_tokens = s.new_tokens.take();
-        worker_last_sync = s.last_sync_time.clone();
+    if !has_tokens && worker_last_sync.is_none() {
+        return;
     }
+
+    let rotated_tokens = if has_tokens {
+        sync_worker
+            .state
+            .write()
+            .ok()
+            .and_then(|mut s| s.new_tokens.take())
+    } else {
+        None
+    };
 
     if rotated_tokens.is_some() || worker_last_sync.is_some() {
         if let Ok(mut cfg) = config_mutex.lock() {
@@ -143,13 +154,17 @@ pub fn get_cloud_status_from_parts(
         .unwrap_or((false, false, None, None));
 
     let last_sync_time = worker_last_sync.or_else(|| auth.last_synced.clone());
-    let pending = watcher
-        .vault
-        .read()
-        .ok()
-        .and_then(|v| v.get_sync_counts().ok())
-        .map(|(_, unsynced)| unsynced)
-        .unwrap_or(0);
+    let pending = if logged_in {
+        watcher
+            .vault
+            .read()
+            .ok()
+            .and_then(|v| v.get_sync_counts().ok())
+            .map(|(_, unsynced)| unsynced)
+            .unwrap_or(0)
+    } else {
+        0
+    };
 
     CloudStatusDto {
         logged_in,
@@ -735,10 +750,18 @@ pub fn query_battles_from_slice(
         _ => filtered.sort_by_key(|a| std::cmp::Reverse(a.time_raw)),
     }
 
-    filtered
-        .into_iter()
-        .map(|r| BattleRecordDto::from_record(r, lang))
-        .collect()
+    if filtered.len() >= 256 {
+        use rayon::prelude::*;
+        filtered
+            .into_par_iter()
+            .map(|r| BattleRecordDto::from_record(r, lang))
+            .collect()
+    } else {
+        filtered
+            .into_iter()
+            .map(|r| BattleRecordDto::from_record(r, lang))
+            .collect()
+    }
 }
 
 pub fn classify_inventory_tab(it: &ItemStat) -> &'static str {
@@ -1355,20 +1378,17 @@ pub fn get_dashboard_data(state: State<'_, TauriAppState>) -> Result<DashboardDt
         (cfg.healing_speed_bonus, cfg.alliance_helps_count, cfg.vip_level)
     };
     let current_mode = state.watcher.get_mode();
-    let healing_records = state.watcher.get_filtered_healing_records(current_mode);
-    let healing_summary = crate::analyzer::compute_healing_summary(&healing_records, bonus, helps, vip);
+    let is_single_day = state.watcher.is_single_day_filter();
+    let (pvp_stats, pvp_count, healing_summary) = state
+        .watcher
+        .compute_pvp_and_healing_summaries(current_mode, is_single_day, bonus, helps, vip);
+    let pvp_stats_dto = PvpDashboardDto::from_stats(pvp_stats);
 
     let latest_raw = crate::analyzer::get_latest_records(&active_records, 5);
     let latest_battles = latest_raw
         .iter()
         .map(|r| BattleRecordDto::from_record_with_healing(r, lang, bonus, helps, vip))
         .collect();
-
-    let pvp_records = state.watcher.get_filtered_pvp_records();
-    let is_single_day = state.watcher.is_single_day_filter();
-    let pvp_stats = crate::analyzer::compute_pvp_dashboard_analytics(&pvp_records, is_single_day);
-    let pvp_stats_dto = PvpDashboardDto::from_stats(pvp_stats);
-    let pvp_count = pvp_records.len();
 
     let lvl2_packs: i64 = stats
         .item_stats
@@ -1413,7 +1433,7 @@ pub fn get_dashboard_data(state: State<'_, TauriAppState>) -> Result<DashboardDt
 }
 
 #[tauri::command]
-pub fn query_battles(
+pub async fn query_battles(
     state: State<'_, TauriAppState>,
     search: String,
     sort_col: Option<String>,
@@ -1426,13 +1446,17 @@ pub fn query_battles(
         .unwrap_or_else(|e| e.into_inner())
         .language;
 
-    Ok(query_battles_from_slice(
-        &active_records,
-        lang,
-        &search,
-        sort_col.as_deref(),
-        sort_dir.as_deref(),
-    ))
+    tauri::async_runtime::spawn_blocking(move || {
+        query_battles_from_slice(
+            &active_records,
+            lang,
+            &search,
+            sort_col.as_deref(),
+            sort_dir.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| format!("Query battles task failed: {e}"))
 }
 
 #[tauri::command]

@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tauri::{AppHandle, Manager};
-use crate::model::OverlayConfig;
+use crate::model::{OverlayConfig, OverlayDisplayMode};
 use crate::overlay_tracker::{
     apply_webview_click_through_styles, calculate_overlay_physical_geometry,
     determine_overlay_visibility_action, find_rok_window, get_rok_window_bounds,
@@ -26,30 +26,48 @@ pub fn spawn_overlay_manager(app: AppHandle) {
             let mut last_pos: Option<(i32, i32)> = None;
             let mut last_size: Option<(u32, u32)> = None;
 
+            let mut sleep_ms = 100u64;
+
             while OVERLAY_RUNNING.load(Ordering::Relaxed) {
-                std::thread::sleep(Duration::from_millis(100));
+                std::thread::sleep(Duration::from_millis(sleep_ms));
 
                 let state = match app.try_state::<TauriAppState>() {
                     Some(s) => s,
-                    None => continue,
+                    None => {
+                        sleep_ms = 500;
+                        continue;
+                    }
                 };
 
-                let overlay_cfg: OverlayConfig = state
-                    .config
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .overlay
-                    .clone();
+                let overlay_cfg_opt: Option<OverlayConfig> = {
+                    let guard = state.config.lock().unwrap_or_else(|e| e.into_inner());
+                    if !guard.overlay.enabled || guard.overlay.mode == OverlayDisplayMode::Hidden {
+                        None
+                    } else {
+                        Some(guard.overlay.clone())
+                    }
+                };
+
                 let overlay_win = match app.get_webview_window("overlay") {
                     Some(w) => w,
-                    None => continue,
+                    None => {
+                        sleep_ms = 500;
+                        continue;
+                    }
                 };
 
-                let rok_hwnd = if overlay_cfg.enabled {
-                    find_rok_window()
-                } else {
-                    None
+                let Some(overlay_cfg) = overlay_cfg_opt else {
+                    if last_action != Some(OverlayVisibilityAction::Hide) {
+                        let _ = overlay_win.hide();
+                        last_action = Some(OverlayVisibilityAction::Hide);
+                        styled_hwnd = None;
+                    }
+                    sleep_ms = 500;
+                    continue;
                 };
+
+                let rok_hwnd = find_rok_window();
+                sleep_ms = if rok_hwnd.is_some() { 100 } else { 500 };
 
                 let rok_found = rok_hwnd.is_some();
                 #[cfg(windows)]
