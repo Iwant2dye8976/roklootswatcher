@@ -10,23 +10,24 @@ interface AtlasViewerProps {
   atlasDataUrl: string | null;
   sprites: LbSpriteMeta[];
   selectedSpriteId: string | null;
+  selectedSpriteIds: Set<string>;
   stagedIds: Set<string>;
   onSelectTexture: (textureId: string) => void;
-  onSelectSprite: (spriteId: string | null) => void;
+  onSelectSprite: (spriteId: string | null, opts?: { toggle?: boolean }) => void;
 }
 
 interface AtlasSpriteBoxesProps {
   sprites: LbSpriteMeta[];
-  selectedSpriteId: string | null;
+  selectedSpriteIds: Set<string>;
   stagedIds: Set<string>;
   zoom: number;
   onHoverSprite: (sp: LbSpriteMeta | null) => void;
-  onSelectSprite: (spriteId: string | null) => void;
+  onSelectSprite: (spriteId: string | null, opts?: { toggle?: boolean }) => void;
 }
 
 const AtlasSpriteBoxes = memo(function AtlasSpriteBoxes({
   sprites,
-  selectedSpriteId,
+  selectedSpriteIds,
   stagedIds,
   zoom,
   onHoverSprite,
@@ -36,7 +37,7 @@ const AtlasSpriteBoxes = memo(function AtlasSpriteBoxes({
   return (
     <>
       {sprites.map((sp) => {
-        const isSelected = sp.pathId === selectedSpriteId;
+        const isSelected = selectedSpriteIds.has(sp.pathId);
         const isStaged = stagedIds.has(sp.pathId);
         const borderColor = isSelected
           ? "#fcd535"
@@ -52,7 +53,7 @@ const AtlasSpriteBoxes = memo(function AtlasSpriteBoxes({
             onMouseLeave={() => onHoverSprite(null)}
             onClick={(e) => {
               e.stopPropagation();
-              onSelectSprite(sp.pathId);
+              onSelectSprite(sp.pathId, { toggle: e.ctrlKey || e.metaKey || e.shiftKey });
             }}
             className={
               isSelected || isStaged
@@ -88,7 +89,8 @@ export function AtlasViewer({
   selectedTexture,
   atlasDataUrl,
   sprites,
-  selectedSpriteId,
+  selectedSpriteId: _selectedSpriteId,
+  selectedSpriteIds,
   stagedIds,
   onSelectTexture,
   onSelectSprite,
@@ -363,7 +365,7 @@ export function AtlasViewer({
             {showBoxes && (
               <AtlasSpriteBoxes
                 sprites={sprites}
-                selectedSpriteId={selectedSpriteId}
+                selectedSpriteIds={selectedSpriteIds}
                 stagedIds={stagedIds}
                 zoom={zoom}
                 onHoverSprite={setHoveredSprite}

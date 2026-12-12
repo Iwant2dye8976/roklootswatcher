@@ -2,7 +2,7 @@ pub mod assets;
 pub mod bundle;
 pub mod repack;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -16,10 +16,10 @@ use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
 use self::assets::{
-    encode_png_fast, extract_serialized_bytes, inspect_serialized_bytes, save_png_fast,
+    encode_png_fast, extract_serialized_bytes, inspect_serialized_bytes, save_png_fast, DecodedMesh,
 };
 use self::bundle::{find_bundle_starts, try_parse_bundle};
-use self::repack::repack_lb_with_images;
+use self::repack::repack_lb_with_edits;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -46,12 +46,34 @@ pub struct LbSpriteMeta {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct LbMeshMeta {
+    pub path_id: String,
+    pub name: String,
+    pub vertex_count: usize,
+    pub triangle_count: usize,
+    pub sub_mesh_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LbMeshData {
+    pub path_id: String,
+    pub name: String,
+    pub vertices: Vec<f32>,
+    pub normals: Vec<f32>,
+    pub indices: Vec<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct LbBundleSummary {
     pub file_path: String,
     pub file_name: String,
     pub engine_version: String,
     pub textures: Vec<LbTextureMeta>,
     pub sprites: Vec<LbSpriteMeta>,
+    #[serde(default)]
+    pub meshes: Vec<LbMeshMeta>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -117,6 +139,8 @@ pub struct LoadedBundle {
     pub(crate) sprites: Vec<LbSpriteMeta>,
     pub(crate) staged_sprites: HashMap<String, StagedSprite>,
     pub(crate) staged_textures: HashMap<String, RgbaImage>,
+    pub(crate) meshes: HashMap<String, DecodedMesh>,
+    pub(crate) deleted_meshes: HashSet<String>,
 }
 
 pub fn to_data_url(img: &RgbaImage) -> Result<String, String> {
@@ -206,6 +230,9 @@ pub fn open_lb_file_impl(
     let mut original_textures = HashMap::new();
     let mut texture_metas = Vec::new();
     let mut sprite_metas = Vec::new();
+    let mut seen_sprites = HashSet::new();
+    let mut mesh_metas = Vec::new();
+    let mut loaded_meshes = HashMap::new();
 
     for start in starts {
         let Some(bundle) = try_parse_bundle(&buf, start) else {
@@ -246,47 +273,56 @@ pub fn open_lb_file_impl(
 
         let mut sprite_counts: HashMap<i64, usize> = HashMap::new();
         let mut all_textures = Vec::new();
-        for (textures, sprites) in parsed_nodes {
+        for (textures, sprites, meshes) in parsed_nodes {
             for sp in &sprites {
-                *sprite_counts.entry(sp.texture_path_id).or_insert(0) += 1;
-                sprite_metas.push(LbSpriteMeta {
-                    path_id: sp.path_id.to_string(),
-                    name: sp.name.clone(),
-                    texture_path_id: sp.texture_path_id.to_string(),
-                    x: sp.x,
-                    y: sp.y,
-                    width: sp.width,
-                    height: sp.height,
-                });
+                if seen_sprites.insert(sp.path_id) {
+                    *sprite_counts.entry(sp.texture_path_id).or_insert(0) += 1;
+                    sprite_metas.push(LbSpriteMeta {
+                        path_id: sp.path_id.to_string(),
+                        name: sp.name.clone(),
+                        texture_path_id: sp.texture_path_id.to_string(),
+                        x: sp.x,
+                        y: sp.y,
+                        width: sp.width,
+                        height: sp.height,
+                    });
+                }
+            }
+            for mesh in meshes {
+                let mid = mesh.path_id.to_string();
+                if let std::collections::hash_map::Entry::Vacant(e) = loaded_meshes.entry(mid) {
+                    mesh_metas.push(LbMeshMeta {
+                        path_id: e.key().clone(),
+                        name: mesh.name.clone(),
+                        vertex_count: mesh.vertices.len() / 3,
+                        triangle_count: mesh.indices.len() / 3,
+                        sub_mesh_count: mesh.sub_mesh_count,
+                    });
+                    e.insert(mesh);
+                }
             }
             all_textures.extend(textures);
         }
 
-        let encoded = all_textures
-            .into_par_iter()
-            .map(|tex| {
-                let data_url = to_data_url(&tex.image)?;
-                Ok((tex, data_url))
-            })
-            .collect::<Result<Vec<_>, String>>()?;
-
-        for (tex, data_url) in encoded {
+        for tex in all_textures {
             let tid = tex.path_id.to_string();
-            let sprite_count = *sprite_counts.get(&tex.path_id).unwrap_or(&0);
-            texture_metas.push(LbTextureMeta {
-                path_id: tid.clone(),
-                name: tex.name,
-                width: tex.image.width(),
-                height: tex.image.height(),
-                data_url,
-                sprite_count,
-            });
-            original_textures.insert(tid, tex.image);
+            if let std::collections::hash_map::Entry::Vacant(e) = original_textures.entry(tid) {
+                let sprite_count = *sprite_counts.get(&tex.path_id).unwrap_or(&0);
+                texture_metas.push(LbTextureMeta {
+                    path_id: e.key().clone(),
+                    name: tex.name,
+                    width: tex.image.width(),
+                    height: tex.image.height(),
+                    data_url: String::new(),
+                    sprite_count,
+                });
+                e.insert(tex.image);
+            }
         }
     }
 
-    if texture_metas.is_empty() {
-        return Err("Parsed bundle, but found no Texture2D assets.".to_string());
+    if texture_metas.is_empty() && mesh_metas.is_empty() {
+        return Err("Parsed bundle, but found no Texture2D or Mesh assets.".to_string());
     }
 
     let file_name = p
@@ -301,6 +337,8 @@ pub fn open_lb_file_impl(
         sprites: sprite_metas.clone(),
         staged_sprites: HashMap::new(),
         staged_textures: HashMap::new(),
+        meshes: loaded_meshes,
+        deleted_meshes: HashSet::new(),
     };
 
     Ok(LbBundleSummary {
@@ -309,7 +347,70 @@ pub fn open_lb_file_impl(
         engine_version,
         textures: texture_metas,
         sprites: sprite_metas,
+        meshes: mesh_metas,
     })
+}
+
+pub fn get_texture_data_url_impl(
+    path_id: &str,
+    bundle_state: &Mutex<LoadedBundle>,
+) -> Result<String, String> {
+    let guard = bundle_state.lock().map_err(|e| e.to_string())?;
+    let has_staged = guard.staged_textures.contains_key(path_id)
+        || guard.staged_sprites.values().any(|s| s.texture_path_id == path_id);
+    if has_staged {
+        let img = build_composited_texture(&guard, path_id)?;
+        to_data_url(&img)
+    } else {
+        let img = guard
+            .original_textures
+            .get(path_id)
+            .ok_or_else(|| format!("Texture {path_id} not found in loaded bundle."))?;
+        to_data_url(img)
+    }
+}
+
+pub fn get_mesh_data_impl(
+    path_id: &str,
+    bundle_state: &Mutex<LoadedBundle>,
+) -> Result<LbMeshData, String> {
+    let guard = bundle_state.lock().map_err(|e| e.to_string())?;
+    let mesh = guard
+        .meshes
+        .get(path_id)
+        .ok_or_else(|| format!("Mesh {path_id} not found in loaded bundle."))?;
+    Ok(LbMeshData {
+        path_id: path_id.to_string(),
+        name: mesh.name.clone(),
+        vertices: mesh.vertices.clone(),
+        normals: mesh.normals.clone(),
+        indices: mesh.indices.clone(),
+    })
+}
+
+pub fn stage_delete_meshes_impl(
+    path_ids: &[String],
+    bundle_state: &Mutex<LoadedBundle>,
+) -> Result<Vec<String>, String> {
+    let mut guard = bundle_state.lock().map_err(|e| e.to_string())?;
+    for id in path_ids {
+        if !guard.meshes.contains_key(id) {
+            return Err(format!("Mesh {id} not found in loaded bundle."));
+        }
+        guard.deleted_meshes.insert(id.clone());
+    }
+    Ok(guard.deleted_meshes.iter().cloned().collect())
+}
+
+pub fn revert_deleted_meshes_impl(
+    path_ids: &[String],
+    bundle_state: &Mutex<LoadedBundle>,
+) -> Result<Vec<String>, String> {
+    let mut guard = bundle_state.lock().map_err(|e| e.to_string())?;
+    for id in path_ids {
+        guard.deleted_meshes.remove(id);
+    }
+    Ok(guard.deleted_meshes.iter().cloned().collect())
 }
 
 pub fn stage_sprite_replacement_impl(
@@ -498,7 +599,7 @@ pub fn repack_lb_impl(
     backup: bool,
     bundle_state: &Mutex<LoadedBundle>,
 ) -> Result<LbRepackResult, String> {
-    let (input_lb, replacements) = {
+    let (input_lb, replacements, deleted_meshes) = {
         let guard = bundle_state.lock().map_err(|e| e.to_string())?;
         let input_lb = guard
             .file_path
@@ -512,8 +613,8 @@ pub fn repack_lb_impl(
                 affected_textures.push(st.texture_path_id.clone());
             }
         }
-        if affected_textures.is_empty() {
-            return Err("No staged replacements to repack.".to_string());
+        if affected_textures.is_empty() && guard.deleted_meshes.is_empty() {
+            return Err("No staged replacements or deleted meshes to repack.".to_string());
         }
 
         let mut replacements: HashMap<i64, RgbaImage> = HashMap::new();
@@ -522,7 +623,12 @@ pub fn repack_lb_impl(
             let composited = build_composited_texture(&guard, &tid)?;
             replacements.insert(id, composited);
         }
-        (input_lb, replacements)
+        let mut deleted_meshes: HashSet<i64> = HashSet::new();
+        for mid in &guard.deleted_meshes {
+            let id = mid.parse::<i64>().map_err(|e| e.to_string())?;
+            deleted_meshes.insert(id);
+        }
+        (input_lb, replacements, deleted_meshes)
     };
 
     if backup {
@@ -534,7 +640,7 @@ pub fn repack_lb_impl(
     }
 
     let (replaced_count, bytes_written) =
-        repack_lb_with_images(&input_lb, Path::new(out_path), &replacements)?;
+        repack_lb_with_edits(&input_lb, Path::new(out_path), &replacements, &deleted_meshes)?;
 
     Ok(LbRepackResult {
         replaced_count,
@@ -572,6 +678,62 @@ pub fn scan_lb_folder_impl(folder: &str) -> Result<Vec<LbFileEntry>, String> {
     Ok(entries)
 }
 
+fn extract_single_lb_file(file_str: &str, out_root: &Path, clean_raw: bool) -> usize {
+    let p = Path::new(file_str);
+    let mut saved_count = 0usize;
+    if let Ok(buf) = fs::read(p) {
+        let label = p
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "bundle".to_string());
+        for start in find_bundle_starts(&buf) {
+            let Some(bundle) = try_parse_bundle(&buf, start) else {
+                continue;
+            };
+            if bundle.nodes.is_empty() {
+                continue;
+            }
+            let bundle_dir = out_root.join(&label).join(format!("at_0x{start:X}"));
+            if !clean_raw {
+                let _ = fs::create_dir_all(&bundle_dir);
+            }
+            let mut serialized_nodes = Vec::new();
+            let mut res_map = HashMap::new();
+            for node in &bundle.nodes {
+                let s = node.offset.max(0) as usize;
+                let e = s.saturating_add(node.size.max(0) as usize);
+                let Some(slice) = bundle.decompressed_data.get(s..e) else {
+                    continue;
+                };
+                if !clean_raw {
+                    let safe = assets::sanitize_filename(&node.path.replace(['/', '\\'], "_"));
+                    let _ = fs::write(bundle_dir.join(&safe), slice);
+                }
+                if node.path.ends_with(".resS") || node.path.ends_with(".resource") {
+                    let fname = Path::new(&node.path)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| node.path.clone());
+                    res_map.insert(fname, slice);
+                } else {
+                    serialized_nodes.push((node.path.as_str(), slice));
+                }
+            }
+            for (name, data) in serialized_nodes {
+                let saved = extract_serialized_bytes(
+                    data,
+                    name,
+                    &res_map,
+                    out_root,
+                    &bundle.header.engine_version,
+                );
+                saved_count += saved.len();
+            }
+        }
+    }
+    saved_count
+}
+
 pub fn batch_extract_impl<F>(
     files: Vec<String>,
     out_dir: String,
@@ -582,6 +744,7 @@ pub fn batch_extract_impl<F>(
 where
     F: Fn(LbBatchProgress) + Send + Sync,
 {
+    const LARGE_FILE_THRESHOLD: u64 = 32 * 1024 * 1024;
     let out_root = PathBuf::from(&out_dir);
     fs::create_dir_all(&out_root).map_err(|e| e.to_string())?;
 
@@ -589,77 +752,41 @@ where
     let completed = AtomicUsize::new(0);
     let pngs_total = AtomicUsize::new(0);
 
+    let (large_files, small_files): (Vec<String>, Vec<String>) = files
+        .into_iter()
+        .partition(|f| fs::metadata(f).map(|m| m.len() > LARGE_FILE_THRESHOLD).unwrap_or(false));
+
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(jobs.max(1))
         .build()
         .map_err(|e| e.to_string())?;
 
-    let saved_total = pool.install(|| {
-        files.par_iter().for_each(|file_str| {
-            let p = Path::new(file_str);
-            let mut saved_count = 0usize;
-            if let Ok(buf) = fs::read(p) {
-                let label = p
-                    .file_stem()
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "bundle".to_string());
-                for start in find_bundle_starts(&buf) {
-                    let Some(bundle) = try_parse_bundle(&buf, start) else {
-                        continue;
-                    };
-                    if bundle.nodes.is_empty() {
-                        continue;
-                    }
-                    let bundle_dir = out_root.join(&label).join(format!("at_0x{start:X}"));
-                    if !clean_raw {
-                        let _ = fs::create_dir_all(&bundle_dir);
-                    }
-                    let mut serialized_nodes = Vec::new();
-                    let mut res_map = HashMap::new();
-                    for node in &bundle.nodes {
-                        let s = node.offset.max(0) as usize;
-                        let e = s.saturating_add(node.size.max(0) as usize);
-                        let Some(slice) = bundle.decompressed_data.get(s..e) else {
-                            continue;
-                        };
-                        if !clean_raw {
-                            let safe = assets::sanitize_filename(&node.path.replace(['/', '\\'], "_"));
-                            let _ = fs::write(bundle_dir.join(&safe), slice);
-                        }
-                        if node.path.ends_with(".resS") || node.path.ends_with(".resource") {
-                            let fname = Path::new(&node.path)
-                                .file_name()
-                                .map(|n| n.to_string_lossy().into_owned())
-                                .unwrap_or_else(|| node.path.clone());
-                            res_map.insert(fname, slice);
-                        } else {
-                            serialized_nodes.push((node.path.as_str(), slice));
-                        }
-                    }
-                    for (name, data) in serialized_nodes {
-                        let saved = extract_serialized_bytes(
-                            data,
-                            name,
-                            &res_map,
-                            &out_root,
-                            &bundle.header.engine_version,
-                        );
-                        saved_count += saved.len();
-                    }
-                }
-            }
-            let done = completed.fetch_add(1, Ordering::SeqCst) + 1;
-            let total_pngs = pngs_total.fetch_add(saved_count, Ordering::SeqCst) + saved_count;
-            on_progress(LbBatchProgress {
-                completed: done,
-                total,
-                current_file: p
-                    .file_name()
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| file_str.clone()),
-                pngs_saved: total_pngs,
-            });
+    let report_file = |file_str: &str, saved_count: usize| {
+        let p = Path::new(file_str);
+        let done = completed.fetch_add(1, Ordering::SeqCst) + 1;
+        let total_pngs = pngs_total.fetch_add(saved_count, Ordering::SeqCst) + saved_count;
+        on_progress(LbBatchProgress {
+            completed: done,
+            total,
+            current_file: p
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| file_str.to_string()),
+            pngs_saved: total_pngs,
         });
+    };
+
+    let saved_total = pool.install(|| {
+        small_files.par_iter().for_each(|file_str| {
+            let saved_count = extract_single_lb_file(file_str, &out_root, clean_raw);
+            report_file(file_str, saved_count);
+        });
+        // Process >32 MB files one at a time to avoid multi-GB RAM spikes while still
+        // parallelizing block decompression and texture decoding inside each bundle.
+        for file_str in &large_files {
+            let saved_count = extract_single_lb_file(file_str, &out_root, clean_raw);
+            report_file(file_str, saved_count);
+        }
         pngs_total.load(Ordering::SeqCst)
     });
 
@@ -980,6 +1107,481 @@ mod tests {
         .unwrap();
         assert_eq!(res.pngs_saved, 4);
         println!("[BENCH-REL] lb_batch_extract (4x 512x512 textures): {:?}", t1.elapsed());
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_sprite_pixel_rect_rounds_fractional_coords() {
+        // Real fractional SpriteAtlas rects observed in ui_texture_alliance_merge.lb
+        assert_eq!(
+            assets::sprite_pixel_rect((660.0, 698.0, 145.0, 255.99998), 1024, 1024),
+            Some((660, 70, 145, 256))
+        );
+        assert_eq!(
+            assets::sprite_pixel_rect((472.0, 0.0, 25.999998, 32.0), 512, 512),
+            Some((472, 480, 26, 32))
+        );
+        assert_eq!(
+            assets::sprite_pixel_rect((874.0, 176.0, 29.0, 31.999998), 1024, 1024),
+            Some((874, 816, 29, 32))
+        );
+        // Out-of-bounds rect clamps to None
+        assert_eq!(
+            assets::sprite_pixel_rect((1024.0, 0.0, 10.0, 10.0), 1024, 1024),
+            None
+        );
+    }
+
+    #[test]
+    fn test_repack_preserves_multibundle_and_dup_prefix_and_chunks() {
+        let tmp_dir = std::env::temp_dir().join(format!("rok_lb_multi_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        fs::create_dir_all(&tmp_dir).unwrap();
+
+        // Bundle 1: large enough (> 256 KB) to require multiple 128 KB blocks
+        let mut grad1 = RgbaImage::new(300, 300);
+        for (x, y, px) in grad1.enumerate_pixels_mut() {
+            *px = Rgba([(x % 256) as u8, (y % 256) as u8, 42, 255]);
+        }
+        let sf1 = build_minimal_serialized_texture(101, "tex_one", &grad1);
+        let hdr = BundleHeader {
+            format: 8,
+            player_version: "5.x.x".to_string(),
+            engine_version: "2022.3.62f3".to_string(),
+            size: 0,
+            compressed_size: 0,
+            uncompressed_size: 0,
+            flags: 0x243,
+            blocks_info_offset: 0,
+        };
+        let b1 = build_unityfs_bundle(&hdr, &[("CAB-1".to_string(), 4, sf1)]);
+
+        // Bundle 2: second concatenated UnityFS bundle
+        let img2 = make_rgba_image(8, 8, Rgba([10, 20, 30, 255]));
+        let sf2 = build_minimal_serialized_texture(202, "tex_two", &img2);
+        let b2 = build_unityfs_bundle(&hdr, &[("CAB-2".to_string(), 4, sf2)]);
+
+        // Prepend a duplicate prefix of b1[..128] like real RoK .lb files
+        let prefix_len = 128usize;
+        let mut lb_bytes = Vec::new();
+        lb_bytes.extend_from_slice(&b1[..prefix_len]);
+        lb_bytes.extend_from_slice(&b1);
+        lb_bytes.extend_from_slice(&b2);
+
+        let in_lb = tmp_dir.join("multi.lb");
+        let out_lb = tmp_dir.join("multi_out.lb");
+        fs::write(&in_lb, &lb_bytes).unwrap();
+
+        // Replace texture in bundle 1 AND texture in bundle 2
+        let mut repl = HashMap::new();
+        repl.insert(101, make_rgba_image(300, 300, Rgba([99, 88, 77, 255])));
+        repl.insert(202, make_rgba_image(8, 8, Rgba([200, 150, 100, 255])));
+        let (count, _) = repack::repack_lb_with_images(&in_lb, &out_lb, &repl).unwrap();
+        assert_eq!(count, 2);
+
+        let out_bytes = fs::read(&out_lb).unwrap();
+        // Duplicate prefix must match the repacked first bundle's start
+        assert_eq!(&out_bytes[..prefix_len], &out_bytes[prefix_len..prefix_len * 2]);
+
+        // ParsedBundle on first bundle should have 0x200 alignment flag set
+        let parsed1 = bundle::try_parse_bundle(&out_bytes, prefix_len).unwrap();
+        assert_ne!(parsed1.header.flags & 0x200, 0);
+
+        // Both textures from both bundles must still be present and updated
+        let state = Mutex::new(LoadedBundle::default());
+        let summary = open_lb_file_impl(out_lb.to_str().unwrap(), &state).unwrap();
+        assert_eq!(summary.textures.len(), 2);
+        let guard = state.lock().unwrap();
+        assert_eq!(
+            *guard.original_textures.get("101").unwrap().get_pixel(0, 0),
+            Rgba([99, 88, 77, 255])
+        );
+        assert_eq!(
+            *guard.original_textures.get("202").unwrap().get_pixel(0, 0),
+            Rgba([200, 150, 100, 255])
+        );
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_encode_rgba32_preserves_original_texture_metadata() {
+        let img = make_rgba_image(4, 4, Rgba([1, 2, 3, 255]));
+        // Build a baseline Texture2D object, then customize m_ForcedFallbackFormat, m_Aniso, m_LightmapFormat, m_ColorSpace
+        let mut name_buf = Vec::new();
+        name_buf.extend_from_slice(&(4i32).to_le_bytes());
+        name_buf.extend_from_slice(b"test");
+        let mut orig = repack::encode_rgba32_from_image(&name_buf, &img).unwrap();
+        let name_end = 8usize;
+        // m_ForcedFallbackFormat at name_end..name_end+4 -> 4
+        orig[name_end..name_end + 4].copy_from_slice(&4i32.to_le_bytes());
+        // m_Aniso is at name_end + 4 + 4 + 24 + 4 + 4 + 4 + 4 + 4 + 4 = name_end + 56
+        let aniso_off = name_end + 56;
+        orig[aniso_off..aniso_off + 4].copy_from_slice(&16i32.to_le_bytes());
+        // m_LightmapFormat at aniso_off + 20, m_ColorSpace at aniso_off + 24
+        orig[aniso_off + 20..aniso_off + 24].copy_from_slice(&6i32.to_le_bytes());
+        orig[aniso_off + 24..aniso_off + 28].copy_from_slice(&0i32.to_le_bytes());
+
+        let img2 = make_rgba_image(4, 4, Rgba([9, 8, 7, 255]));
+        let patched = repack::encode_rgba32_from_image(&orig, &img2).unwrap();
+        assert_eq!(
+            i32::from_le_bytes(patched[name_end..name_end + 4].try_into().unwrap()),
+            4
+        );
+        assert_eq!(
+            i32::from_le_bytes(patched[aniso_off..aniso_off + 4].try_into().unwrap()),
+            16
+        );
+        assert_eq!(
+            i32::from_le_bytes(patched[aniso_off + 20..aniso_off + 24].try_into().unwrap()),
+            6
+        );
+        assert_eq!(
+            i32::from_le_bytes(patched[aniso_off + 24..aniso_off + 28].try_into().unwrap()),
+            0
+        );
+    }
+
+    #[test]
+    fn test_mesh_decode_and_get_mesh_data() {
+        // Construct a minimal Unity 2022.3 Mesh object (1 triangle, 3 vertices, Float32 positions)
+        let mut mesh_obj = Vec::new();
+        let name = b"tri_mesh";
+        mesh_obj.extend_from_slice(&(name.len() as i32).to_le_bytes());
+        mesh_obj.extend_from_slice(name);
+        while mesh_obj.len() % 4 != 0 {
+            mesh_obj.push(0);
+        }
+        // m_SubMeshes: count = 1
+        mesh_obj.extend_from_slice(&1i32.to_le_bytes());
+        mesh_obj.extend_from_slice(&0u32.to_le_bytes()); // firstByte
+        mesh_obj.extend_from_slice(&3u32.to_le_bytes()); // indexCount
+        mesh_obj.extend_from_slice(&0i32.to_le_bytes()); // topology = Triangles
+        mesh_obj.extend_from_slice(&0u32.to_le_bytes()); // baseVertex
+        mesh_obj.extend_from_slice(&0u32.to_le_bytes()); // firstVertex
+        mesh_obj.extend_from_slice(&3u32.to_le_bytes()); // vertexCount
+        mesh_obj.extend_from_slice(&[0u8; 24]); // localAABB
+        // m_Shapes (4 empty vecs)
+        mesh_obj.extend_from_slice(&[0u8; 16]);
+        // m_BindPose, m_BoneNameHashes, m_RootBoneNameHash, m_BonesAABB, m_VariableBoneCountWeights
+        mesh_obj.extend_from_slice(&[0u8; 20]);
+        // m_MeshCompression..m_KeepIndices
+        mesh_obj.extend_from_slice(&[0u8; 4]);
+        // m_IndexFormat = 0 (UInt16)
+        mesh_obj.extend_from_slice(&0i32.to_le_bytes());
+        // m_IndexBuffer: 6 bytes (0, 1, 2) + 2 align
+        mesh_obj.extend_from_slice(&6i32.to_le_bytes());
+        mesh_obj.extend_from_slice(&0u16.to_le_bytes());
+        mesh_obj.extend_from_slice(&1u16.to_le_bytes());
+        mesh_obj.extend_from_slice(&2u16.to_le_bytes());
+        mesh_obj.extend_from_slice(&[0u8; 2]);
+        // m_VertexData: vertexCount = 3, 1 channel (stream=0, off=0, fmt=0 Float32, dim=3)
+        mesh_obj.extend_from_slice(&3u32.to_le_bytes());
+        mesh_obj.extend_from_slice(&1i32.to_le_bytes());
+        mesh_obj.extend_from_slice(&[0u8, 0u8, 0u8, 3u8]);
+        // vdata: 3 vertices * 12 bytes = 36 bytes
+        mesh_obj.extend_from_slice(&36i32.to_le_bytes());
+        for p in [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0] {
+            mesh_obj.extend_from_slice(&p.to_le_bytes());
+        }
+
+        // Wrap in SerializedFile v17
+        let unity_ver = b"2022.3.10f1\0";
+        let mut meta = Vec::new();
+        meta.extend_from_slice(&[0u8; 20]);
+        meta.extend_from_slice(unity_ver);
+        meta.extend_from_slice(&5i32.to_le_bytes());
+        meta.push(0);
+        meta.extend_from_slice(&1i32.to_le_bytes());
+        meta.extend_from_slice(&43i32.to_le_bytes()); // CLASS_ID_MESH
+        meta.push(0);
+        meta.extend_from_slice(&0u16.to_le_bytes());
+        meta.extend_from_slice(&[0u8; 16]);
+        meta.extend_from_slice(&1i32.to_le_bytes());
+        while meta.len() % 4 != 0 {
+            meta.push(0);
+        }
+        meta.extend_from_slice(&777i64.to_le_bytes());
+        meta.extend_from_slice(&0u32.to_le_bytes());
+        meta.extend_from_slice(&(mesh_obj.len() as u32).to_le_bytes());
+        meta.extend_from_slice(&0i32.to_le_bytes());
+        let data_offset = (meta.len() + 7) & !7;
+        while meta.len() < data_offset {
+            meta.push(0);
+        }
+        let metadata_size = (meta.len() - 20) as u32;
+        meta.extend_from_slice(&mesh_obj);
+        let file_size = meta.len() as u32;
+        meta[0..4].copy_from_slice(&metadata_size.to_be_bytes());
+        meta[4..8].copy_from_slice(&file_size.to_be_bytes());
+        meta[8..12].copy_from_slice(&17u32.to_be_bytes());
+        meta[12..16].copy_from_slice(&(data_offset as u32).to_be_bytes());
+
+        let hdr = BundleHeader {
+            format: 8,
+            player_version: "5.x.x".to_string(),
+            engine_version: "2022.3.10f1".to_string(),
+            size: 0,
+            compressed_size: 0,
+            uncompressed_size: 0,
+            flags: 0x242,
+            blocks_info_offset: 0,
+        };
+        let bundle_bytes = build_unityfs_bundle(&hdr, &[("CAB-mesh".to_string(), 4, meta)]);
+        let tmp_dir = std::env::temp_dir().join(format!("rok_lb_mesh_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        fs::create_dir_all(&tmp_dir).unwrap();
+        let lb_path = tmp_dir.join("mesh_only.lb");
+        fs::write(&lb_path, &bundle_bytes).unwrap();
+
+        let state = Mutex::new(LoadedBundle::default());
+        let summary = open_lb_file_impl(lb_path.to_str().unwrap(), &state).unwrap();
+        assert_eq!(summary.textures.len(), 0);
+        assert_eq!(summary.meshes.len(), 1);
+        assert_eq!(summary.meshes[0].name, "tri_mesh");
+        assert_eq!(summary.meshes[0].vertex_count, 3);
+        assert_eq!(summary.meshes[0].triangle_count, 1);
+
+        let data = get_mesh_data_impl("777", &state).unwrap();
+        assert_eq!(data.vertices.len(), 9);
+        assert_eq!(data.normals.len(), 9); // computed normals
+        assert_eq!(data.indices, vec![0, 1, 2]);
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_ezfastbin_mesh_decode() {
+        // Construct a minimal TextAsset (class_id = 49) with an ezfastbin payload
+        let mut body = vec![0u8; 88];
+        let voff: u64 = 88;
+        let vcnt: u32 = 3;
+        let vstride: u32 = 16; // 12 bytes pos + 4 bytes extra
+        let vsize: u32 = vcnt * vstride;
+        let ioff: u64 = voff + vsize as u64;
+        let icnt: u32 = 3;
+        let isize: u32 = icnt * 2;
+
+        body[0..8].copy_from_slice(&voff.to_le_bytes());
+        body[8..16].copy_from_slice(&ioff.to_le_bytes());
+        body[56..60].copy_from_slice(&vsize.to_le_bytes());
+        body[60..64].copy_from_slice(&vcnt.to_le_bytes());
+        body[64..68].copy_from_slice(&vstride.to_le_bytes());
+        body[72..76].copy_from_slice(&isize.to_le_bytes());
+        body[76..80].copy_from_slice(&icnt.to_le_bytes());
+        body[84..88].copy_from_slice(&1u32.to_le_bytes());
+
+        for p in [
+            [0.0f32, 0.0, 0.0],
+            [2.0f32, 0.0, 0.0],
+            [0.0f32, 2.0, 0.0],
+        ] {
+            for c in p {
+                body.extend_from_slice(&c.to_le_bytes());
+            }
+            body.extend_from_slice(&0u32.to_le_bytes());
+        }
+        for idx in [0u16, 1, 2] {
+            body.extend_from_slice(&idx.to_le_bytes());
+        }
+        // 40-byte submesh + 20-byte footer
+        let sm_off = body.len();
+        body.resize(sm_off + 60, 0);
+        body[16..24].copy_from_slice(&((sm_off + 40) as u64).to_le_bytes()); // o2_off
+        let s18 = (body.len() - 20) as u32;
+        body[88..92].copy_from_slice(&1u32.to_le_bytes());
+        body[92..96].copy_from_slice(&s18.to_le_bytes());
+
+        let mut script = Vec::new();
+        script.extend_from_slice(&14u32.to_le_bytes());
+        script.extend_from_slice(b"ezfastbin\0");
+        script.extend_from_slice(&0.01f32.to_le_bytes());
+        script.extend_from_slice(&s18.to_le_bytes());
+        script.extend_from_slice(&body);
+
+        let mut text_obj = Vec::new();
+        let name = b"ez_tri";
+        text_obj.extend_from_slice(&(name.len() as i32).to_le_bytes());
+        text_obj.extend_from_slice(name);
+        while text_obj.len() % 4 != 0 {
+            text_obj.push(0);
+        }
+        text_obj.extend_from_slice(&(script.len() as i32).to_le_bytes());
+        text_obj.extend_from_slice(&script);
+
+        let unity_ver = b"2022.3.62f3\0";
+        let mut meta = Vec::new();
+        meta.extend_from_slice(&[0u8; 20]);
+        meta.extend_from_slice(unity_ver);
+        meta.extend_from_slice(&5i32.to_le_bytes());
+        meta.push(0);
+        meta.extend_from_slice(&1i32.to_le_bytes());
+        meta.extend_from_slice(&49i32.to_le_bytes()); // CLASS_ID_TEXT_ASSET
+        meta.push(0);
+        meta.extend_from_slice(&0u16.to_le_bytes());
+        meta.extend_from_slice(&[0u8; 16]);
+        meta.extend_from_slice(&1i32.to_le_bytes());
+        while meta.len() % 4 != 0 {
+            meta.push(0);
+        }
+        meta.extend_from_slice(&888i64.to_le_bytes());
+        meta.extend_from_slice(&0u32.to_le_bytes());
+        meta.extend_from_slice(&(text_obj.len() as u32).to_le_bytes());
+        meta.extend_from_slice(&0i32.to_le_bytes());
+        let data_offset = (meta.len() + 7) & !7;
+        while meta.len() < data_offset {
+            meta.push(0);
+        }
+        let metadata_size = (meta.len() - 20) as u32;
+        meta.extend_from_slice(&text_obj);
+        let file_size = meta.len() as u32;
+        meta[0..4].copy_from_slice(&metadata_size.to_be_bytes());
+        meta[4..8].copy_from_slice(&file_size.to_be_bytes());
+        meta[8..12].copy_from_slice(&17u32.to_be_bytes());
+        meta[12..16].copy_from_slice(&(data_offset as u32).to_be_bytes());
+
+        let hdr = BundleHeader {
+            format: 8,
+            player_version: "5.x.x".to_string(),
+            engine_version: "2022.3.62f3".to_string(),
+            size: 0,
+            compressed_size: 0,
+            uncompressed_size: 0,
+            flags: 0x242,
+            blocks_info_offset: 0,
+        };
+        let bundle_bytes = build_unityfs_bundle(&hdr, &[("CAB-ez".to_string(), 4, meta)]);
+        let tmp_dir = std::env::temp_dir().join(format!("rok_lb_ez_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        fs::create_dir_all(&tmp_dir).unwrap();
+        let lb_path = tmp_dir.join("ez_mesh.lb");
+        fs::write(&lb_path, &bundle_bytes).unwrap();
+
+        let state = Mutex::new(LoadedBundle::default());
+        let summary = open_lb_file_impl(lb_path.to_str().unwrap(), &state).unwrap();
+        assert_eq!(summary.meshes.len(), 1);
+        assert_eq!(summary.meshes[0].name, "ez_tri");
+        assert_eq!(summary.meshes[0].vertex_count, 3);
+        assert_eq!(summary.meshes[0].triangle_count, 1);
+
+        let data = get_mesh_data_impl("888", &state).unwrap();
+        assert_eq!(data.indices, vec![0, 1, 2]);
+        assert_eq!(data.vertices[3], 2.0);
+
+        // Stage deletion of ezfastbin mesh and repack
+        let deleted = stage_delete_meshes_impl(&["888".to_string()], &state).unwrap();
+        assert_eq!(deleted, vec!["888".to_string()]);
+        let repacked_path = tmp_dir.join("ez_mesh_deleted.lb");
+        let repack_res = repack_lb_impl(repacked_path.to_str().unwrap(), false, &state).unwrap();
+        assert_eq!(repack_res.replaced_count, 1);
+
+        // Re-open repacked bundle and verify zero-area degenerate mesh
+        let state2 = Mutex::new(LoadedBundle::default());
+        let summary2 = open_lb_file_impl(repacked_path.to_str().unwrap(), &state2).unwrap();
+        assert_eq!(summary2.meshes.len(), 1);
+        assert_eq!(summary2.meshes[0].vertex_count, 3);
+        assert_eq!(summary2.meshes[0].triangle_count, 1);
+        let data2 = get_mesh_data_impl("888", &state2).unwrap();
+        assert!(data2.vertices.iter().all(|&v| v == 0.0));
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_delete_unity_mesh_repack_roundtrip() {
+        let mut mesh_obj = Vec::new();
+        let name = b"big_mesh";
+        mesh_obj.extend_from_slice(&(name.len() as i32).to_le_bytes());
+        mesh_obj.extend_from_slice(name);
+        while mesh_obj.len() % 4 != 0 {
+            mesh_obj.push(0);
+        }
+        mesh_obj.extend_from_slice(&1i32.to_le_bytes());
+        mesh_obj.extend_from_slice(&0u32.to_le_bytes());
+        mesh_obj.extend_from_slice(&3u32.to_le_bytes());
+        mesh_obj.extend_from_slice(&0i32.to_le_bytes());
+        mesh_obj.extend_from_slice(&0u32.to_le_bytes());
+        mesh_obj.extend_from_slice(&0u32.to_le_bytes());
+        mesh_obj.extend_from_slice(&3u32.to_le_bytes());
+        mesh_obj.extend_from_slice(&[0u8; 24]);
+        mesh_obj.extend_from_slice(&[0u8; 16]);
+        mesh_obj.extend_from_slice(&[0u8; 20]);
+        mesh_obj.extend_from_slice(&[0u8; 4]);
+        mesh_obj.extend_from_slice(&0i32.to_le_bytes());
+        mesh_obj.extend_from_slice(&6i32.to_le_bytes());
+        mesh_obj.extend_from_slice(&0u16.to_le_bytes());
+        mesh_obj.extend_from_slice(&1u16.to_le_bytes());
+        mesh_obj.extend_from_slice(&2u16.to_le_bytes());
+        mesh_obj.extend_from_slice(&[0u8; 2]);
+        mesh_obj.extend_from_slice(&3u32.to_le_bytes());
+        mesh_obj.extend_from_slice(&1i32.to_le_bytes());
+        mesh_obj.extend_from_slice(&[0u8, 0u8, 0u8, 3u8]);
+        mesh_obj.extend_from_slice(&36i32.to_le_bytes());
+        for p in [1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0] {
+            mesh_obj.extend_from_slice(&p.to_le_bytes());
+        }
+
+        let unity_ver = b"2022.3.62f3\0";
+        let mut meta = Vec::new();
+        meta.extend_from_slice(&[0u8; 20]);
+        meta.extend_from_slice(unity_ver);
+        meta.extend_from_slice(&5i32.to_le_bytes());
+        meta.push(0);
+        meta.extend_from_slice(&1i32.to_le_bytes());
+        meta.extend_from_slice(&43i32.to_le_bytes());
+        meta.push(0);
+        meta.extend_from_slice(&0u16.to_le_bytes());
+        meta.extend_from_slice(&[0u8; 16]);
+        meta.extend_from_slice(&1i32.to_le_bytes());
+        while meta.len() % 4 != 0 {
+            meta.push(0);
+        }
+        meta.extend_from_slice(&999i64.to_le_bytes());
+        meta.extend_from_slice(&0u32.to_le_bytes());
+        meta.extend_from_slice(&(mesh_obj.len() as u32).to_le_bytes());
+        meta.extend_from_slice(&0i32.to_le_bytes());
+        let data_offset = (meta.len() + 7) & !7;
+        while meta.len() < data_offset {
+            meta.push(0);
+        }
+        let metadata_size = (meta.len() - 20) as u32;
+        meta.extend_from_slice(&mesh_obj);
+        let file_size = meta.len() as u32;
+        meta[0..4].copy_from_slice(&metadata_size.to_be_bytes());
+        meta[4..8].copy_from_slice(&file_size.to_be_bytes());
+        meta[8..12].copy_from_slice(&17u32.to_be_bytes());
+        meta[12..16].copy_from_slice(&(data_offset as u32).to_be_bytes());
+
+        let hdr = BundleHeader {
+            format: 8,
+            player_version: "5.x.x".to_string(),
+            engine_version: "2022.3.62f3".to_string(),
+            size: 0,
+            compressed_size: 0,
+            uncompressed_size: 0,
+            flags: 0x242,
+            blocks_info_offset: 0,
+        };
+        let bundle_bytes = build_unityfs_bundle(&hdr, &[("CAB-m".to_string(), 4, meta)]);
+        let tmp_dir = std::env::temp_dir().join(format!("rok_lb_delm_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        fs::create_dir_all(&tmp_dir).unwrap();
+        let lb_path = tmp_dir.join("unity_mesh.lb");
+        fs::write(&lb_path, &bundle_bytes).unwrap();
+
+        let state = Mutex::new(LoadedBundle::default());
+        let _ = open_lb_file_impl(lb_path.to_str().unwrap(), &state).unwrap();
+        stage_delete_meshes_impl(&["999".to_string()], &state).unwrap();
+        let out_lb = tmp_dir.join("unity_mesh_out.lb");
+        let res = repack_lb_impl(out_lb.to_str().unwrap(), false, &state).unwrap();
+        assert_eq!(res.replaced_count, 1);
+
+        let state2 = Mutex::new(LoadedBundle::default());
+        let summary2 = open_lb_file_impl(out_lb.to_str().unwrap(), &state2).unwrap();
+        assert_eq!(summary2.meshes[0].name, "big_mesh");
+        let data2 = get_mesh_data_impl("999", &state2).unwrap();
+        assert!(data2.vertices.iter().all(|&v| v == 0.0));
 
         let _ = fs::remove_dir_all(&tmp_dir);
     }

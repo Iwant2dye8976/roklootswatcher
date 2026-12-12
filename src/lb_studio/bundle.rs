@@ -1,5 +1,7 @@
 use std::io::Cursor;
 
+use rayon::prelude::*;
+
 pub const UNITYFS_MAGIC: &[u8; 8] = b"UnityFS\0";
 
 #[derive(Debug, Clone)]
@@ -62,7 +64,7 @@ fn read_cstring(buf: &[u8], off: &mut usize) -> String {
     s
 }
 
-fn engine_version_ge(ver_str: &str, target: (u32, u32, u32)) -> bool {
+pub(crate) fn engine_version_ge(ver_str: &str, target: (u32, u32, u32)) -> bool {
     let mut parts = ver_str.split('.');
     let Some(major) = parts.next().and_then(|s| s.parse::<u32>().ok()) else {
         return false;
@@ -223,14 +225,44 @@ pub fn try_parse_bundle(buf: &[u8], start: usize) -> Option<ParsedBundle> {
     }
     data_start += start;
 
-    let total_uncompressed: usize = blocks.iter().map(|b| b.uncompressed_size as usize).sum();
-    let mut decompressed_data = Vec::with_capacity(total_uncompressed);
+    let mut block_offsets = Vec::with_capacity(blocks.len());
     let mut cursor = data_start;
+    let mut total_uncompressed: usize = 0;
     for blk in &blocks {
-        let chunk = decompress_data_block(buf, blk, cursor)?;
-        decompressed_data.extend_from_slice(&chunk);
-        cursor += blk.compressed_size as usize;
+        block_offsets.push((cursor, blk));
+        cursor = cursor.checked_add(blk.compressed_size as usize)?;
+        total_uncompressed = total_uncompressed.checked_add(blk.uncompressed_size as usize)?;
     }
+
+    let mut decompressed_data = Vec::new();
+    if decompressed_data.try_reserve_exact(total_uncompressed).is_err() {
+        return None;
+    }
+    decompressed_data.resize(total_uncompressed, 0);
+
+    // Split into disjoint mutable slices so Rayon can decompress directly into the final buffer
+    // without allocating a second 750MB+ Vec<Vec<u8>>.
+    let mut out_slices: Vec<&mut [u8]> = Vec::with_capacity(blocks.len());
+    let mut rest = decompressed_data.as_mut_slice();
+    for blk in &blocks {
+        let (head, tail) = rest.split_at_mut(blk.uncompressed_size as usize);
+        out_slices.push(head);
+        rest = tail;
+    }
+
+    let ok = block_offsets
+        .par_iter()
+        .zip(out_slices.into_par_iter())
+        .try_for_each(|(&(off, blk), dst)| {
+            let chunk = decompress_data_block(buf, blk, off)?;
+            if chunk.len() != dst.len() {
+                return None;
+            }
+            dst.copy_from_slice(&chunk);
+            Some(())
+        });
+    ok?;
+
     Some(ParsedBundle {
         header,
         nodes,
@@ -239,24 +271,62 @@ pub fn try_parse_bundle(buf: &[u8], start: usize) -> Option<ParsedBundle> {
 }
 
 pub fn find_bundle_starts(buf: &[u8]) -> Vec<usize> {
-    let mut positions = Vec::new();
+    // Fast-path: check first 64 KB for the real UnityFS start (skipping duplicate prefix at 0 if a non-zero start exists).
+    let scan_head = buf.len().min(65_536);
+    let mut head_positions = Vec::new();
     let mut pos = 0;
-    while pos + UNITYFS_MAGIC.len() <= buf.len() {
-        if let Some(found) = buf[pos..]
+    while pos + UNITYFS_MAGIC.len() <= scan_head {
+        if let Some(found) = buf[pos..scan_head]
             .windows(UNITYFS_MAGIC.len())
             .position(|w| w == UNITYFS_MAGIC)
         {
             let abs_pos = pos + found;
-            positions.push(abs_pos);
+            head_positions.push(abs_pos);
             pos = abs_pos + 1;
         } else {
             break;
         }
     }
-    let non_zero: Vec<usize> = positions.iter().copied().filter(|&p| p > 0).collect();
-    if non_zero.is_empty() {
-        positions
-    } else {
-        non_zero
+
+    let first_start = head_positions
+        .iter()
+        .copied()
+        .find(|&p| p > 0)
+        .or_else(|| head_positions.first().copied());
+
+    let Some(mut cur) = first_start else {
+        // Fallback: scan entire buffer if nothing was in the first 64 KB
+        let mut all = Vec::new();
+        let mut p = scan_head.saturating_sub(UNITYFS_MAGIC.len());
+        while p + UNITYFS_MAGIC.len() <= buf.len() {
+            if let Some(found) = buf[p..]
+                .windows(UNITYFS_MAGIC.len())
+                .position(|w| w == UNITYFS_MAGIC)
+            {
+                let abs = p + found;
+                all.push(abs);
+                p = abs + 1;
+            } else {
+                break;
+            }
+        }
+        return all;
+    };
+
+    // Jump bundle-by-bundle using header.size so we don't scan hundreds of MB of compressed data
+    let mut starts = Vec::new();
+    while cur + UNITYFS_MAGIC.len() <= buf.len() {
+        if buf.get(cur..cur + UNITYFS_MAGIC.len()) != Some(UNITYFS_MAGIC) {
+            break;
+        }
+        starts.push(cur);
+        if let Some(hdr) = parse_header(buf, cur) {
+            if hdr.size > 0 && cur.saturating_add(hdr.size as usize) > cur {
+                cur += hdr.size as usize;
+                continue;
+            }
+        }
+        break;
     }
+    starts
 }

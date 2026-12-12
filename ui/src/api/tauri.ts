@@ -26,6 +26,7 @@ import {
   CloseBehavior,
   LbFitMode,
   LbBundleSummary,
+  LbMeshData,
   LbStagedPreview,
   LbRepackResult,
   LbFileEntry,
@@ -427,6 +428,34 @@ export async function lbOpenFile(path: string): Promise<LbBundleSummary> {
     throw new Error("LB Studio requires the desktop Tauri runtime.");
   }
   return await invoke<LbBundleSummary>("lb_open_file", { path });
+}
+
+export async function lbGetTextureDataUrl(pathId: string): Promise<string> {
+  if (!isTauri()) {
+    throw new Error("LB Studio requires the desktop Tauri runtime.");
+  }
+  return await invoke<string>("lb_get_texture_data_url", { pathId });
+}
+
+export async function lbGetMeshData(pathId: string): Promise<LbMeshData> {
+  if (!isTauri()) {
+    throw new Error("LB Studio requires the desktop Tauri runtime.");
+  }
+  return await invoke<LbMeshData>("lb_get_mesh_data", { pathId });
+}
+
+export async function lbStageDeleteMeshes(pathIds: string[]): Promise<string[]> {
+  if (!isTauri()) {
+    throw new Error("LB Studio requires the desktop Tauri runtime.");
+  }
+  return await invoke<string[]>("lb_stage_delete_meshes", { pathIds });
+}
+
+export async function lbRevertDeletedMeshes(pathIds: string[]): Promise<string[]> {
+  if (!isTauri()) {
+    throw new Error("LB Studio requires the desktop Tauri runtime.");
+  }
+  return await invoke<string[]>("lb_revert_deleted_meshes", { pathIds });
 }
 
 export async function lbHasBackup(path: string): Promise<boolean> {

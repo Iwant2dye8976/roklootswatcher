@@ -16,13 +16,21 @@ interface InspectorPanelProps {
   atlasDataUrl: string | null;
   sprites: LbSpriteMeta[];
   selectedSprite: LbSpriteMeta | null;
+  selectedSpriteIds: Set<string>;
   stagedMap: Record<string, LbStagedPreview>;
   fitMode: LbFitMode;
   onChangeFitMode: (mode: LbFitMode) => void;
-  onSelectSprite: (spriteId: string | null) => void;
+  onSelectSprite: (
+    spriteId: string | null,
+    opts?: { toggle?: boolean; range?: boolean; orderedIds?: string[] }
+  ) => void;
+  onSelectManySprites: (spriteIds: string[]) => void;
   onReplaceTarget: (kind: "sprite" | "texture", id: string) => void;
   onDeleteSprite: (spriteId: string) => void;
   onRevertTarget: (id: string, textureId: string) => void;
+  onBatchReplaceSprites: (spriteIds: string[]) => void;
+  onBatchDeleteSprites: (spriteIds: string[]) => void;
+  onBatchRevertSprites: (spriteIds: string[], textureId: string) => void;
   onExportPng: (kind: "sprite" | "texture", id: string, defaultName: string) => void;
 }
 
@@ -32,13 +40,18 @@ export function InspectorPanel({
   atlasDataUrl,
   sprites,
   selectedSprite,
+  selectedSpriteIds,
   stagedMap,
   fitMode,
   onChangeFitMode,
   onSelectSprite,
+  onSelectManySprites,
   onReplaceTarget,
   onDeleteSprite,
   onRevertTarget,
+  onBatchReplaceSprites,
+  onBatchDeleteSprites,
+  onBatchRevertSprites,
   onExportPng,
 }: InspectorPanelProps) {
   const { t } = useI18n(language);
@@ -64,6 +77,12 @@ export function InspectorPanel({
       return true;
     });
   }, [sprites, query, stagedOnly, stagedMap]);
+
+  const multiSelectedIds = useMemo(() => Array.from(selectedSpriteIds), [selectedSpriteIds]);
+  const multiStagedIds = useMemo(
+    () => multiSelectedIds.filter((id) => Boolean(stagedMap[id])),
+    [multiSelectedIds, stagedMap]
+  );
 
   const activeTarget = selectedSprite
     ? {
@@ -93,19 +112,44 @@ export function InspectorPanel({
     <aside className="flex flex-col h-full min-h-0 min-w-0 overflow-hidden bg-binance-card">
       {/* Search & filter header */}
       <div className="px-3 py-2.5 border-b border-binance-hairline flex flex-col gap-2">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
           <h2 className="text-xs font-semibold text-binance-body uppercase tracking-wide font-mono">
             {t("lbSpritesHeader")} ({filteredSprites.length} / {sprites.length})
           </h2>
-          <label className="inline-flex items-center gap-1.5 text-xs text-binance-muted cursor-pointer hover:text-binance-body transition">
-            <input
-              type="checkbox"
-              checked={stagedOnly}
-              onChange={(e) => setStagedOnly(e.target.checked)}
-              className="accent-binance-yellowSolid rounded"
-            />
-            <span>{t("lbModifiedOnly")}</span>
-          </label>
+          <div className="flex items-center gap-2.5">
+            {filteredSprites.length > 0 && (
+              <div className="flex items-center gap-1.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => onSelectManySprites(filteredSprites.map((s) => s.pathId))}
+                  className="text-binance-yellow hover:underline font-medium"
+                >
+                  {language === "vi" ? "Chọn tất cả" : "Select all"}
+                </button>
+                {selectedSpriteIds.size > 0 && (
+                  <>
+                    <span className="text-binance-hairline">|</span>
+                    <button
+                      type="button"
+                      onClick={() => onSelectSprite(null)}
+                      className="text-binance-muted hover:text-binance-body hover:underline"
+                    >
+                      {language === "vi" ? `Bỏ chọn (${selectedSpriteIds.size})` : `Clear (${selectedSpriteIds.size})`}
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+            <label className="inline-flex items-center gap-1.5 text-xs text-binance-muted cursor-pointer hover:text-binance-body transition">
+              <input
+                type="checkbox"
+                checked={stagedOnly}
+                onChange={(e) => setStagedOnly(e.target.checked)}
+                className="accent-binance-yellowSolid rounded"
+              />
+              <span>{t("lbModifiedOnly")}</span>
+            </label>
+          </div>
         </div>
         <div className="relative">
           <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-binance-muted pointer-events-none" />
@@ -132,15 +176,35 @@ export function InspectorPanel({
           </div>
         ) : (
           filteredSprites.map((sp) => {
-            const isSelected = selectedSprite?.pathId === sp.pathId;
+            const isSelected = selectedSpriteIds.has(sp.pathId);
             const isStaged = Boolean(stagedMap[sp.pathId]);
             return (
-              <button
+              <div
                 key={sp.pathId}
-                type="button"
-                onClick={() => onSelectSprite(isSelected ? null : sp.pathId)}
+                role="button"
+                tabIndex={0}
+                onClick={(e) => {
+                  const orderedIds = filteredSprites.map((s) => s.pathId);
+                  if (e.shiftKey) {
+                    onSelectSprite(sp.pathId, { range: true, orderedIds });
+                  } else if (e.ctrlKey || e.metaKey) {
+                    onSelectSprite(sp.pathId, { toggle: true });
+                  } else {
+                    onSelectSprite(
+                      isSelected && selectedSpriteIds.size === 1 ? null : sp.pathId
+                    );
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    onSelectSprite(
+                      isSelected && selectedSpriteIds.size === 1 ? null : sp.pathId
+                    );
+                  }
+                }}
                 style={{ contentVisibility: "auto", containIntrinsicSize: "auto 62px" }}
-                className={`flex items-center gap-2 p-2 rounded-md border text-left min-w-0 transition ${
+                className={`flex items-center gap-2 p-2 rounded-md border text-left min-w-0 transition cursor-pointer ${
                   isSelected
                     ? "border-binance-yellow bg-binance-yellow/15"
                     : isStaged
@@ -148,6 +212,14 @@ export function InspectorPanel({
                       : "border-binance-hairline bg-binance-elevated/60 hover:bg-binance-elevated"
                 }`}
               >
+                <input
+                  type="checkbox"
+                  aria-label={`Select ${sp.name}`}
+                  checked={isSelected}
+                  onClick={(e) => e.stopPropagation()}
+                  onChange={() => onSelectSprite(sp.pathId, { toggle: true })}
+                  className="accent-binance-yellowSolid rounded shrink-0 cursor-pointer"
+                />
                 <SpriteThumbnail atlasImg={atlasImg} sprite={sp} size={44} />
                 <div className="min-w-0 flex-1">
                   <div
@@ -165,7 +237,7 @@ export function InspectorPanel({
                     </div>
                   )}
                 </div>
-              </button>
+              </div>
             );
           })
         )}
@@ -173,7 +245,84 @@ export function InspectorPanel({
 
       {/* Bottom Inspector */}
       <div className="border-t border-binance-hairline bg-binance-elevated/70 p-3 flex flex-col gap-2.5">
-        {activeTarget ? (
+        {selectedSpriteIds.size > 1 && selectedTexture ? (
+          <div className="flex flex-col gap-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <div className="text-[10px] text-binance-yellow uppercase tracking-wider font-mono font-semibold">
+                  {language === "vi" ? "Chọn nhiều Sprite" : "Multi-Select Sprites"}
+                </div>
+                <div className="text-sm font-semibold text-binance-body">
+                  {selectedSpriteIds.size}{" "}
+                  {language === "vi" ? "sprite đã chọn" : "sprites selected"}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => onSelectSprite(null)}
+                className="px-2 py-1 rounded-md bg-binance-card hover:bg-binance-hairline border border-binance-hairline text-xs text-binance-body transition shrink-0"
+              >
+                {language === "vi" ? "Bỏ chọn" : "Clear"}
+              </button>
+            </div>
+
+            <div className="flex items-center gap-2 flex-wrap">
+              <label htmlFor="lb-fit-mode-batch" className="text-xs text-binance-muted">
+                {t("lbFitModeLabel")}
+              </label>
+              <select
+                id="lb-fit-mode-batch"
+                value={fitMode}
+                onChange={(e) => onChangeFitMode(e.target.value as LbFitMode)}
+                className="px-2 py-1 rounded-md bg-binance-canvas border border-binance-hairline text-xs text-binance-body focus:outline-none focus:border-binance-yellow"
+              >
+                <option value="stretch">{t("lbFitStretch")}</option>
+                <option value="contain">{t("lbFitContain")}</option>
+                <option value="cover">{t("lbFitCover")}</option>
+                <option value="strict">{t("lbFitStrict")}</option>
+              </select>
+
+              <button
+                type="button"
+                onClick={() => onBatchReplaceSprites(multiSelectedIds)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-binance-yellowSolid hover:bg-binance-yellowHover text-binance-ink font-semibold text-xs transition"
+              >
+                <ImagePlus className="w-3.5 h-3.5" />
+                <span>
+                  {language === "vi"
+                    ? `Thay thế (${selectedSpriteIds.size})`
+                    : `Replace All (${selectedSpriteIds.size})`}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onBatchDeleteSprites(multiSelectedIds)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-binance-red/15 hover:bg-binance-red/25 border border-binance-red/40 text-binance-red font-medium text-xs transition"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>
+                  {language === "vi"
+                    ? `Xóa (${selectedSpriteIds.size})`
+                    : `Delete All (${selectedSpriteIds.size})`}
+                </span>
+              </button>
+
+              {multiStagedIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onBatchRevertSprites(multiStagedIds, selectedTexture.pathId)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-binance-card hover:bg-binance-hairline border border-binance-hairline text-binance-body font-medium text-xs transition"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>
+                    {t("lbRevert")} ({multiStagedIds.length})
+                  </span>
+                </button>
+              )}
+            </div>
+          </div>
+        ) : activeTarget ? (
           <>
             <div className="flex justify-between items-start gap-2">
               <div className="min-w-0">

@@ -57,6 +57,43 @@ pub async fn lb_open_file(
 }
 
 #[tauri::command]
+pub async fn lb_get_texture_data_url(
+    state: State<'_, TauriAppState>,
+    path_id: String,
+) -> Result<String, String> {
+    let lb_state = Arc::clone(&state.lb_studio);
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::lb_studio::get_texture_data_url_impl(&path_id, &lb_state)
+    })
+    .await
+    .map_err(|e| format!("LB Studio texture encode task failed: {e}"))?
+}
+
+#[tauri::command]
+pub fn lb_get_mesh_data(
+    state: State<'_, TauriAppState>,
+    path_id: String,
+) -> Result<crate::lb_studio::LbMeshData, String> {
+    crate::lb_studio::get_mesh_data_impl(&path_id, &state.lb_studio)
+}
+
+#[tauri::command]
+pub fn lb_stage_delete_meshes(
+    state: State<'_, TauriAppState>,
+    path_ids: Vec<String>,
+) -> Result<Vec<String>, String> {
+    crate::lb_studio::stage_delete_meshes_impl(&path_ids, &state.lb_studio)
+}
+
+#[tauri::command]
+pub fn lb_revert_deleted_meshes(
+    state: State<'_, TauriAppState>,
+    path_ids: Vec<String>,
+) -> Result<Vec<String>, String> {
+    crate::lb_studio::revert_deleted_meshes_impl(&path_ids, &state.lb_studio)
+}
+
+#[tauri::command]
 pub async fn lb_stage_sprite_replacement(
     state: State<'_, TauriAppState>,
     sprite_id: String,

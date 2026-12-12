@@ -467,12 +467,29 @@ export interface LbSpriteMeta {
   height: number;
 }
 
+export interface LbMeshMeta {
+  pathId: string;
+  name: string;
+  vertexCount: number;
+  triangleCount: number;
+  subMeshCount: number;
+}
+
+export interface LbMeshData {
+  pathId: string;
+  name: string;
+  vertices: number[];
+  normals: number[];
+  indices: number[];
+}
+
 export interface LbBundleSummary {
   filePath: string;
   fileName: string;
   engineVersion: string;
   textures: LbTextureMeta[];
   sprites: LbSpriteMeta[];
+  meshes?: LbMeshMeta[];
 }
 
 export interface LbStagedPreview {

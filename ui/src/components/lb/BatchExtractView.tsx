@@ -14,12 +14,27 @@ interface BatchExtractViewProps {
   language: AppLanguage;
 }
 
+const LS_BATCH_INPUT_KEY = "rok_lb_batch_input_dir";
+const LS_BATCH_OUTPUT_KEY = "rok_lb_batch_output_dir";
+
 export function BatchExtractView({ language }: BatchExtractViewProps) {
   const { t } = useI18n(language);
   const { addToast } = useAppStore();
 
-  const [inputFolder, setInputFolder] = useState("");
-  const [outputFolder, setOutputFolder] = useState("");
+  const [inputFolder, setInputFolder] = useState(() => {
+    try {
+      return localStorage.getItem(LS_BATCH_INPUT_KEY) ?? "";
+    } catch {
+      return "";
+    }
+  });
+  const [outputFolder, setOutputFolder] = useState(() => {
+    try {
+      return localStorage.getItem(LS_BATCH_OUTPUT_KEY) ?? "";
+    } catch {
+      return "";
+    }
+  });
   const [jobs, setJobs] = useState(8);
   const [cleanRaw, setCleanRaw] = useState(true);
   const [files, setFiles] = useState<LbFileEntry[]>([]);
@@ -30,6 +45,29 @@ export function BatchExtractView({ language }: BatchExtractViewProps) {
   const [progress, setProgress] = useState<LbBatchProgress | null>(null);
   const [result, setResult] = useState<LbBatchResult | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      if (inputFolder) localStorage.setItem(LS_BATCH_INPUT_KEY, inputFolder);
+    } catch {
+      // ignore storage quota/availability errors
+    }
+  }, [inputFolder]);
+
+  useEffect(() => {
+    try {
+      if (outputFolder) localStorage.setItem(LS_BATCH_OUTPUT_KEY, outputFolder);
+    } catch {
+      // ignore storage quota/availability errors
+    }
+  }, [outputFolder]);
+
+  useEffect(() => {
+    if (inputFolder && files.length === 0) {
+      void scanFolder(inputFolder);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
