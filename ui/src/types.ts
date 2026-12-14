@@ -446,7 +446,7 @@ export interface UpdateProgress {
 // LB Studio Types
 // ============================================================================
 
-export type LbFitMode = "strict" | "stretch" | "contain" | "cover";
+export type LbFitMode = "strict" | "stretch" | "contain" | "cover" | "replace";
 
 export interface LbTextureMeta {
   pathId: string;
@@ -483,6 +483,64 @@ export interface LbMeshData {
   indices: number[];
 }
 
+export interface LbMaterialProp {
+  name: string;
+  kind: "float" | "color" | "tex_scale" | "tex_offset" | string;
+  offset: number;
+  values: number[];
+}
+
+export interface LbMaterialMeta {
+  pathId: string;
+  name: string;
+  texturePathId?: string | null;
+  props: LbMaterialProp[];
+}
+
+export interface LbTextAssetMeta {
+  pathId: string;
+  name: string;
+  sizeBytes: number;
+  isText: boolean;
+}
+
+export interface SkelBone {
+  index: number;
+  name: string;
+  parentIndex: number;
+  rotation: number;
+  x: number;
+  y: number;
+  scaleX: number;
+  scaleY: number;
+  shearX: number;
+  shearY: number;
+  length: number;
+  floatOffset: number;
+}
+
+export interface SkelSummary {
+  version: string;
+  hash: string;
+  width: number;
+  height: number;
+  widthOffset: number;
+  fps?: number | null;
+  fpsOffset?: number | null;
+  imagesPath?: string | null;
+  bones: SkelBone[];
+}
+
+export interface LbTextAssetContent {
+  pathId: string;
+  name: string;
+  sizeBytes: number;
+  isText: boolean;
+  text: string | null;
+  hexPreview: string;
+  skel?: SkelSummary | null;
+}
+
 export interface LbBundleSummary {
   filePath: string;
   fileName: string;
@@ -490,6 +548,8 @@ export interface LbBundleSummary {
   textures: LbTextureMeta[];
   sprites: LbSpriteMeta[];
   meshes?: LbMeshMeta[];
+  materials?: LbMaterialMeta[];
+  textAssets?: LbTextAssetMeta[];
 }
 
 export interface LbStagedPreview {

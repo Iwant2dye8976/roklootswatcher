@@ -185,7 +185,10 @@ pub fn run(
             lb_commands::lb_pick_image,
             lb_commands::lb_pick_save_png,
             lb_commands::lb_pick_save_lb,
+            lb_commands::lb_pick_any_file,
+            lb_commands::lb_pick_save_any_file,
             lb_commands::lb_pick_folder,
+            lb_commands::lb_close,
             lb_commands::lb_open_file,
             lb_commands::lb_get_texture_data_url,
             lb_commands::lb_get_mesh_data,
@@ -195,6 +198,17 @@ pub fn run(
             lb_commands::lb_stage_texture_replacement,
             lb_commands::lb_stage_delete_sprite,
             lb_commands::lb_revert_staged,
+            lb_commands::lb_slice_texture,
+            lb_commands::lb_rename_sprite,
+            lb_commands::lb_export_selected_sprites,
+            lb_commands::lb_stage_material_prop,
+            lb_commands::lb_revert_material,
+            lb_commands::lb_get_text_asset_content,
+            lb_commands::lb_stage_text_asset,
+            lb_commands::lb_stage_text_asset_file,
+            lb_commands::lb_revert_text_asset,
+            lb_commands::lb_export_text_asset,
+            lb_commands::lb_stage_skel_edits,
             lb_commands::lb_export_png,
             lb_commands::lb_has_backup,
             lb_commands::lb_restore_backup,
@@ -515,6 +529,7 @@ pub fn run(
             if start_minimized {
                 if let Some(w) = handle.get_webview_window("main") {
                     let _ = w.hide();
+                    crate::watcher::trim_memory_working_set();
                 }
             }
 
@@ -543,6 +558,7 @@ pub fn run(
                     match close_behavior {
                         CloseBehavior::Tray => {
                             let _ = window.hide();
+                            crate::watcher::trim_memory_working_set();
                         }
                         CloseBehavior::Close => {
                             shutdown_app_gracefully(app);

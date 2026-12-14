@@ -38,9 +38,30 @@ pub fn lb_pick_save_lb(default_name: String) -> Result<Option<String>, String> {
 }
 
 #[tauri::command]
+pub fn lb_pick_any_file() -> Result<Option<String>, String> {
+    let picked = rfd::FileDialog::new().pick_file();
+    Ok(picked.map(|p| p.to_string_lossy().to_string()))
+}
+
+#[tauri::command]
+pub fn lb_pick_save_any_file(default_name: String) -> Result<Option<String>, String> {
+    let picked = rfd::FileDialog::new()
+        .set_file_name(&default_name)
+        .save_file();
+    Ok(picked.map(|p| p.to_string_lossy().to_string()))
+}
+
+#[tauri::command]
 pub fn lb_pick_folder() -> Result<Option<String>, String> {
     let picked = rfd::FileDialog::new().pick_folder();
     Ok(picked.map(|p| p.to_string_lossy().to_string()))
+}
+
+#[tauri::command]
+pub fn lb_close(state: State<'_, TauriAppState>) -> Result<(), String> {
+    crate::lb_studio::close_lb_file_impl(&state.lb_studio)?;
+    crate::watcher::trim_memory_working_set();
+    Ok(())
 }
 
 #[tauri::command]
@@ -161,6 +182,166 @@ pub async fn lb_revert_staged(
 }
 
 #[tauri::command]
+pub async fn lb_slice_texture(
+    state: State<'_, TauriAppState>,
+    texture_id: String,
+    mode: String,
+    cols: u32,
+    rows: u32,
+) -> Result<Vec<crate::lb_studio::LbSpriteMeta>, String> {
+    let lb_state = Arc::clone(&state.lb_studio);
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::lb_studio::slice_texture_virtual_sprites_impl(
+            &texture_id,
+            &mode,
+            cols,
+            rows,
+            &lb_state,
+        )
+    })
+    .await
+    .map_err(|e| format!("LB Studio slice texture task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn lb_rename_sprite(
+    state: State<'_, TauriAppState>,
+    sprite_id: String,
+    new_name: String,
+) -> Result<crate::lb_studio::LbSpriteMeta, String> {
+    let lb_state = Arc::clone(&state.lb_studio);
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::lb_studio::rename_sprite_impl(&sprite_id, &new_name, &lb_state)
+    })
+    .await
+    .map_err(|e| format!("LB Studio rename sprite task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn lb_export_selected_sprites(
+    state: State<'_, TauriAppState>,
+    sprite_ids: Vec<String>,
+    out_dir: String,
+) -> Result<usize, String> {
+    let lb_state = Arc::clone(&state.lb_studio);
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::lb_studio::export_selected_sprites_impl(&sprite_ids, &out_dir, &lb_state)
+    })
+    .await
+    .map_err(|e| format!("LB Studio export selected sprites task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn lb_stage_material_prop(
+    state: State<'_, TauriAppState>,
+    path_id: String,
+    offset: usize,
+    values: Vec<f32>,
+) -> Result<(), String> {
+    let lb_state = Arc::clone(&state.lb_studio);
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::lb_studio::stage_material_prop_impl(&path_id, offset, values, &lb_state)
+    })
+    .await
+    .map_err(|e| format!("LB Studio stage material task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn lb_revert_material(
+    state: State<'_, TauriAppState>,
+    path_id: String,
+) -> Result<(), String> {
+    let lb_state = Arc::clone(&state.lb_studio);
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::lb_studio::revert_material_impl(&path_id, &lb_state)
+    })
+    .await
+    .map_err(|e| format!("LB Studio revert material task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn lb_get_text_asset_content(
+    state: State<'_, TauriAppState>,
+    path_id: String,
+) -> Result<crate::lb_studio::LbTextAssetContent, String> {
+    let lb_state = Arc::clone(&state.lb_studio);
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::lb_studio::get_text_asset_content_impl(&path_id, &lb_state)
+    })
+    .await
+    .map_err(|e| format!("LB Studio get text asset task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn lb_stage_text_asset(
+    state: State<'_, TauriAppState>,
+    path_id: String,
+    text: String,
+) -> Result<usize, String> {
+    let lb_state = Arc::clone(&state.lb_studio);
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::lb_studio::stage_text_asset_impl(&path_id, text, &lb_state)
+    })
+    .await
+    .map_err(|e| format!("LB Studio stage text asset task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn lb_stage_text_asset_file(
+    state: State<'_, TauriAppState>,
+    path_id: String,
+    file_path: String,
+) -> Result<usize, String> {
+    let lb_state = Arc::clone(&state.lb_studio);
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::lb_studio::stage_text_asset_file_impl(&path_id, &file_path, &lb_state)
+    })
+    .await
+    .map_err(|e| format!("LB Studio stage text asset file task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn lb_revert_text_asset(
+    state: State<'_, TauriAppState>,
+    path_id: String,
+) -> Result<(), String> {
+    let lb_state = Arc::clone(&state.lb_studio);
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::lb_studio::revert_text_asset_impl(&path_id, &lb_state)
+    })
+    .await
+    .map_err(|e| format!("LB Studio revert text asset task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn lb_export_text_asset(
+    state: State<'_, TauriAppState>,
+    path_id: String,
+    out_path: String,
+) -> Result<(), String> {
+    let lb_state = Arc::clone(&state.lb_studio);
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::lb_studio::export_text_asset_impl(&path_id, &out_path, &lb_state)
+    })
+    .await
+    .map_err(|e| format!("LB Studio export text asset task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn lb_stage_skel_edits(
+    state: State<'_, TauriAppState>,
+    path_id: String,
+    edits: Vec<(usize, f32)>,
+) -> Result<usize, String> {
+    let lb_state = Arc::clone(&state.lb_studio);
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::lb_studio::stage_skel_edits_impl(&path_id, edits, &lb_state)
+    })
+    .await
+    .map_err(|e| format!("LB Studio stage skel edits task failed: {e}"))?
+}
+
+#[tauri::command]
 pub async fn lb_export_png(
     state: State<'_, TauriAppState>,
     kind: String,
@@ -216,11 +397,13 @@ pub async fn lb_batch_extract(
     jobs: usize,
     clean_raw: bool,
 ) -> Result<crate::lb_studio::LbBatchResult, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    let res = tauri::async_runtime::spawn_blocking(move || {
         crate::lb_studio::batch_extract_impl(files, out_dir, jobs, clean_raw, |prog| {
             let _ = app.emit("lb-batch-progress", prog);
         })
     })
     .await
-    .map_err(|e| format!("LB Studio batch extract task failed: {e}"))?
+    .map_err(|e| format!("LB Studio batch extract task failed: {e}"))?;
+    crate::watcher::trim_memory_working_set();
+    res
 }

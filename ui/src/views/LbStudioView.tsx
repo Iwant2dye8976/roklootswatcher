@@ -2,12 +2,14 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Box,
   ChevronDown,
+  FileCode,
   FolderArchive,
   FolderDown,
   History,
   Layers,
   PackageCheck,
   RotateCcw,
+  Sliders,
   Star,
 } from "lucide-react";
 import type { LbBundleSummary, LbFitMode, LbMeshData, LbStagedPreview } from "../types";
@@ -19,8 +21,10 @@ import { AtlasViewer } from "../components/lb/AtlasViewer";
 import { InspectorPanel } from "../components/lb/InspectorPanel";
 import { BatchExtractView } from "../components/lb/BatchExtractView";
 import { MeshViewer3D } from "../components/lb/MeshViewer3D";
+import { MaterialEditorView } from "../components/lb/MaterialEditorView";
+import { TextAssetEditorView } from "../components/lb/TextAssetEditorView";
 
-type ActiveSubView = "inspector" | "3d" | "batch";
+type ActiveSubView = "inspector" | "3d" | "materials" | "text" | "batch";
 
 const LS_RECENT_FILES_KEY = "rok_lb_recent_files";
 const LS_FAVORITE_FILES_KEY = "rok_lb_favorite_files";
@@ -55,12 +59,22 @@ export function LbStudioView() {
   const [meshData, setMeshData] = useState<LbMeshData | null>(null);
   const [meshLoading, setMeshLoading] = useState(false);
   const [deletedMeshIds, setDeletedMeshIds] = useState<Set<string>>(() => new Set());
+  const [stagedMaterialEdits, setStagedMaterialEdits] = useState<
+    Record<string, Record<number, number[]>>
+  >({});
+  const [stagedTextIds, setStagedTextIds] = useState<Set<string>>(() => new Set());
   const [recentFiles, setRecentFiles] = useState<string[]>(() => readPathList(LS_RECENT_FILES_KEY));
   const [favoriteFiles, setFavoriteFiles] = useState<string[]>(() =>
     readPathList(LS_FAVORITE_FILES_KEY)
   );
   const [recentOpen, setRecentOpen] = useState(false);
   const recentMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    return () => {
+      void api.lbClose();
+    };
+  }, []);
 
   useEffect(() => {
     if (!recentOpen) return;
@@ -115,6 +129,17 @@ export function LbStudioView() {
     [bundle, selectedTextureId]
   );
 
+  const effectiveSelectedTexture = useMemo(() => {
+    if (!selectedTexture) return null;
+    const staged = stagedMap[selectedTexture.pathId];
+    if (!staged) return selectedTexture;
+    return {
+      ...selectedTexture,
+      width: staged.targetWidth,
+      height: staged.targetHeight,
+    };
+  }, [selectedTexture, stagedMap]);
+
   const textureSprites = useMemo(
     () =>
       bundle && selectedTextureId
@@ -129,7 +154,11 @@ export function LbStudioView() {
   );
 
   const stagedIds = useMemo(() => new Set(Object.keys(stagedMap)), [stagedMap]);
-  const stagedCount = stagedIds.size + deletedMeshIds.size;
+  const stagedMaterialCount = Object.values(stagedMaterialEdits).filter(
+    (m) => Object.keys(m).length > 0
+  ).length;
+  const stagedCount =
+    stagedIds.size + deletedMeshIds.size + stagedMaterialCount + stagedTextIds.size;
 
   const currentAtlasUrl = selectedTexture
     ? atlasUrls[selectedTexture.pathId] || selectedTexture.dataUrl || null
@@ -186,6 +215,8 @@ export function LbStudioView() {
     setSelectedMeshId(firstMesh);
     setMeshData(null);
     setDeletedMeshIds(new Set());
+    setStagedMaterialEdits({});
+    setStagedTextIds(new Set());
     if (firstMesh) {
       void loadMesh(firstMesh);
     }
@@ -473,6 +504,179 @@ export function LbStudioView() {
     }
   };
 
+  const handleSliceTexture = async (
+    textureId: string,
+    mode: "islands" | "grid" | "clear",
+    cols = 4,
+    rows = 4
+  ) => {
+    setNotice(null);
+    try {
+      const nextSprites = await api.lbSliceTexture(textureId, mode, cols, rows);
+      setBundle((prev) => {
+        if (!prev) return prev;
+        const counts: Record<string, number> = {};
+        for (const sp of nextSprites) {
+          counts[sp.texturePathId] = (counts[sp.texturePathId] ?? 0) + 1;
+        }
+        return {
+          ...prev,
+          sprites: nextSprites,
+          textures: prev.textures.map((tx) => ({
+            ...tx,
+            spriteCount: counts[tx.pathId] ?? 0,
+          })),
+        };
+      });
+      setSelectedSpriteId((prevId) =>
+        prevId && nextSprites.some((s) => s.pathId === prevId) ? prevId : null
+      );
+      setSelectedSpriteIds(new Set());
+      const texCount = nextSprites.filter((s) => s.texturePathId === textureId).length;
+      setNotice({
+        kind: "info",
+        text: mode === "clear" ? "Cleared virtual slices" : `Detected ${texCount} sprite rects`,
+      });
+    } catch (e) {
+      setNotice({ kind: "error", text: String(e) });
+    }
+  };
+
+  const handleRenameSprite = async (spriteId: string, newName: string) => {
+    setNotice(null);
+    try {
+      const updated = await api.lbRenameSprite(spriteId, newName);
+      setBundle((prev) =>
+        prev
+          ? {
+              ...prev,
+              sprites: prev.sprites.map((s) => (s.pathId === spriteId ? updated : s)),
+            }
+          : prev
+      );
+    } catch (e) {
+      setNotice({ kind: "error", text: String(e) });
+    }
+  };
+
+  const handleBatchExportSprites = async (spriteIds: string[]) => {
+    if (spriteIds.length === 0) return;
+    const outDir = await api.lbPickFolder();
+    if (!outDir) return;
+    setNotice(null);
+    try {
+      const count = await api.lbExportSelectedSprites(spriteIds, outDir);
+      const msg =
+        language === "vi"
+          ? `Đã xuất ${count} PNG → ${outDir}`
+          : `Exported ${count} PNG(s) → ${outDir}`;
+      setNotice({ kind: "success", text: msg });
+      addToast({ type: "success", text: msg });
+    } catch (e) {
+      setNotice({ kind: "error", text: String(e) });
+    }
+  };
+
+  const handleStageMaterialProp = async (
+    pathId: string,
+    offset: number,
+    values: number[]
+  ) => {
+    setNotice(null);
+    try {
+      await api.lbStageMaterialProp(pathId, offset, values);
+      setStagedMaterialEdits((prev) => ({
+        ...prev,
+        [pathId]: {
+          ...(prev[pathId] ?? {}),
+          [offset]: values,
+        },
+      }));
+    } catch (e) {
+      setNotice({ kind: "error", text: String(e) });
+    }
+  };
+
+  const handleRevertMaterial = async (pathId: string) => {
+    setNotice(null);
+    try {
+      await api.lbRevertMaterial(pathId);
+      setStagedMaterialEdits((prev) => {
+        const next = { ...prev };
+        delete next[pathId];
+        return next;
+      });
+      setNotice({ kind: "info", text: t("lbRevert") });
+    } catch (e) {
+      setNotice({ kind: "error", text: String(e) });
+    }
+  };
+
+  const handleStageTextAsset = async (pathId: string, text: string) => {
+    setNotice(null);
+    try {
+      const len = await api.lbStageTextAsset(pathId, text);
+      setStagedTextIds((prev) => new Set(prev).add(pathId));
+      setNotice({ kind: "success", text: `Staged TextAsset (${len} B)` });
+    } catch (e) {
+      setNotice({ kind: "error", text: String(e) });
+    }
+  };
+
+  const handleReplaceTextAssetFile = async (pathId: string) => {
+    const file = await api.lbPickAnyFile();
+    if (!file) return;
+    setNotice(null);
+    try {
+      const len = await api.lbStageTextAssetFile(pathId, file);
+      setStagedTextIds((prev) => new Set(prev).add(pathId));
+      setNotice({ kind: "success", text: `Staged ${baseName(file)} (${len} B)` });
+    } catch (e) {
+      setNotice({ kind: "error", text: String(e) });
+    }
+  };
+
+  const handleRevertTextAsset = async (pathId: string) => {
+    setNotice(null);
+    try {
+      await api.lbRevertTextAsset(pathId);
+      setStagedTextIds((prev) => {
+        const next = new Set(prev);
+        next.delete(pathId);
+        return next;
+      });
+      setNotice({ kind: "info", text: t("lbRevert") });
+    } catch (e) {
+      setNotice({ kind: "error", text: String(e) });
+    }
+  };
+
+  const handleExportTextAsset = async (pathId: string, defaultName: string) => {
+    const safeDefault = defaultName.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_");
+    const outPath = await api.lbPickSaveAnyFile(safeDefault);
+    if (!outPath) return;
+    setNotice(null);
+    try {
+      await api.lbExportTextAsset(pathId, outPath);
+      const msg = `Saved → ${outPath}`;
+      setNotice({ kind: "success", text: msg });
+      addToast({ type: "success", text: msg });
+    } catch (e) {
+      setNotice({ kind: "error", text: String(e) });
+    }
+  };
+
+  const handleStageSkelEdits = async (pathId: string, edits: Array<[number, number]>) => {
+    setNotice(null);
+    try {
+      const len = await api.lbStageSkelEdits(pathId, edits);
+      setStagedTextIds((prev) => new Set(prev).add(pathId));
+      setNotice({ kind: "success", text: `Staged .skel edits (${len} B)` });
+    } catch (e) {
+      setNotice({ kind: "error", text: String(e) });
+    }
+  };
+
   const handleExportPng = async (
     kind: "sprite" | "texture",
     id: string,
@@ -580,6 +784,36 @@ export function LbStudioView() {
             </button>
             <button
               type="button"
+              onClick={() => setSubView("materials")}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition border ${
+                subView === "materials"
+                  ? "bg-binance-yellow/15 border-binance-yellow/40 text-binance-yellow font-semibold"
+                  : "bg-binance-elevated border-binance-hairline text-binance-muted hover:text-binance-body"
+              }`}
+            >
+              <Sliders className="w-3.5 h-3.5" />
+              <span>
+                {language === "vi" ? "Vật liệu / FX" : "Materials / FX"}
+                {(bundle?.materials?.length ?? 0) > 0 ? ` (${bundle?.materials?.length})` : ""}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubView("text")}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition border ${
+                subView === "text"
+                  ? "bg-binance-yellow/15 border-binance-yellow/40 text-binance-yellow font-semibold"
+                  : "bg-binance-elevated border-binance-hairline text-binance-muted hover:text-binance-body"
+              }`}
+            >
+              <FileCode className="w-3.5 h-3.5" />
+              <span>
+                {language === "vi" ? "Text / Spine" : "Text / Spine"}
+                {(bundle?.textAssets?.length ?? 0) > 0 ? ` (${bundle?.textAssets?.length})` : ""}
+              </span>
+            </button>
+            <button
+              type="button"
               onClick={() => setSubView("batch")}
               className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition border ${
                 subView === "batch"
@@ -624,7 +858,7 @@ export function LbStudioView() {
             </button>
 
             {recentOpen && (
-              <div className="absolute right-0 top-[calc(100%+4px)] w-80 max-h-96 overflow-y-auto bg-binance-card border border-binance-hairline rounded-lg shadow-2xl z-50 p-1.5 flex flex-col gap-1">
+              <div className="absolute left-0 top-[calc(100%+4px)] w-80 max-w-[calc(100vw-2rem)] max-h-96 overflow-y-auto bg-binance-card border border-binance-hairline rounded-lg shadow-2xl z-50 p-1.5 flex flex-col gap-1">
                 {favoriteFiles.length > 0 && (
                   <div className="pb-1 border-b border-binance-hairline">
                     <div className="px-2 py-1 text-[10px] font-mono uppercase tracking-wider text-binance-yellow font-semibold">
@@ -797,7 +1031,7 @@ export function LbStudioView() {
             <AtlasViewer
               language={language}
               textures={bundle?.textures ?? []}
-              selectedTexture={selectedTexture}
+              selectedTexture={effectiveSelectedTexture}
               atlasDataUrl={currentAtlasUrl}
               sprites={textureSprites}
               selectedSpriteId={selectedSpriteId}
@@ -811,7 +1045,7 @@ export function LbStudioView() {
             />
             <InspectorPanel
               language={language}
-              selectedTexture={selectedTexture}
+              selectedTexture={effectiveSelectedTexture}
               atlasDataUrl={currentAtlasUrl}
               sprites={textureSprites}
               selectedSprite={selectedSprite}
@@ -827,6 +1061,11 @@ export function LbStudioView() {
               onBatchReplaceSprites={handleBatchReplaceSprites}
               onBatchDeleteSprites={handleBatchDeleteSprites}
               onBatchRevertSprites={handleBatchRevertSprites}
+              onBatchExportSprites={(ids) => void handleBatchExportSprites(ids)}
+              onRenameSprite={(sid, name) => void handleRenameSprite(sid, name)}
+              onSliceTexture={(tid, mode, cols, rows) =>
+                void handleSliceTexture(tid, mode, cols, rows)
+              }
               onExportPng={handleExportPng}
             />
           </div>
@@ -841,6 +1080,32 @@ export function LbStudioView() {
             onSelectMesh={(pid) => void loadMesh(pid)}
             onDeleteMeshes={(ids) => void handleDeleteMeshes(ids)}
             onRevertDeletedMeshes={(ids) => void handleRevertDeletedMeshes(ids)}
+          />
+        ) : subView === "materials" ? (
+          <MaterialEditorView
+            language={language}
+            materials={bundle?.materials ?? []}
+            atlasUrls={atlasUrls}
+            onRequestTextureUrl={async (tid) => {
+              if (atlasUrls[tid]) return atlasUrls[tid];
+              const url = await api.lbGetTextureDataUrl(tid);
+              setAtlasUrls((prev) => ({ ...prev, [tid]: url }));
+              return url;
+            }}
+            stagedMaterialEdits={stagedMaterialEdits}
+            onStageProp={(pid, off, vals) => void handleStageMaterialProp(pid, off, vals)}
+            onRevertMaterial={(pid) => void handleRevertMaterial(pid)}
+          />
+        ) : subView === "text" ? (
+          <TextAssetEditorView
+            language={language}
+            textAssets={bundle?.textAssets ?? []}
+            stagedTextIds={stagedTextIds}
+            onStageText={handleStageTextAsset}
+            onStageSkelEdits={handleStageSkelEdits}
+            onReplaceFile={handleReplaceTextAssetFile}
+            onRevertText={handleRevertTextAsset}
+            onExportFile={handleExportTextAsset}
           />
         ) : (
           <BatchExtractView language={language} />

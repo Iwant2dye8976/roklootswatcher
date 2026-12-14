@@ -26,6 +26,8 @@ import {
   CloseBehavior,
   LbFitMode,
   LbBundleSummary,
+  LbSpriteMeta,
+  LbTextAssetContent,
   LbMeshData,
   LbStagedPreview,
   LbRepackResult,
@@ -423,6 +425,11 @@ export async function lbPickFolder(): Promise<string | null> {
   return await invoke<string | null>("lb_pick_folder");
 }
 
+export async function lbClose(): Promise<void> {
+  if (!isTauri()) return;
+  await invoke<void>("lb_close");
+}
+
 export async function lbOpenFile(path: string): Promise<LbBundleSummary> {
   if (!isTauri()) {
     throw new Error("LB Studio requires the desktop Tauri runtime.");
@@ -512,6 +519,116 @@ export async function lbRevertStaged(id: string, textureId: string): Promise<str
     throw new Error("LB Studio requires the desktop Tauri runtime.");
   }
   return await invoke<string>("lb_revert_staged", { id, textureId });
+}
+
+export async function lbSliceTexture(
+  textureId: string,
+  mode: "islands" | "grid" | "clear",
+  cols = 4,
+  rows = 4
+): Promise<LbSpriteMeta[]> {
+  if (!isTauri()) {
+    throw new Error("LB Studio requires the desktop Tauri runtime.");
+  }
+  return await invoke<LbSpriteMeta[]>("lb_slice_texture", {
+    textureId,
+    mode,
+    cols,
+    rows,
+  });
+}
+
+export async function lbRenameSprite(
+  spriteId: string,
+  newName: string
+): Promise<LbSpriteMeta> {
+  if (!isTauri()) {
+    throw new Error("LB Studio requires the desktop Tauri runtime.");
+  }
+  return await invoke<LbSpriteMeta>("lb_rename_sprite", { spriteId, newName });
+}
+
+export async function lbExportSelectedSprites(
+  spriteIds: string[],
+  outDir: string
+): Promise<number> {
+  if (!isTauri()) {
+    throw new Error("LB Studio requires the desktop Tauri runtime.");
+  }
+  return await invoke<number>("lb_export_selected_sprites", { spriteIds, outDir });
+}
+
+export async function lbStageMaterialProp(
+  pathId: string,
+  offset: number,
+  values: number[]
+): Promise<void> {
+  if (!isTauri()) {
+    throw new Error("LB Studio requires the desktop Tauri runtime.");
+  }
+  await invoke("lb_stage_material_prop", { pathId, offset, values });
+}
+
+export async function lbRevertMaterial(pathId: string): Promise<void> {
+  if (!isTauri()) {
+    throw new Error("LB Studio requires the desktop Tauri runtime.");
+  }
+  await invoke("lb_revert_material", { pathId });
+}
+
+export async function lbPickAnyFile(): Promise<string | null> {
+  if (!isTauri()) return null;
+  return await invoke<string | null>("lb_pick_any_file");
+}
+
+export async function lbPickSaveAnyFile(defaultName: string): Promise<string | null> {
+  if (!isTauri()) return null;
+  return await invoke<string | null>("lb_pick_save_any_file", { defaultName });
+}
+
+export async function lbGetTextAssetContent(pathId: string): Promise<LbTextAssetContent> {
+  if (!isTauri()) {
+    throw new Error("LB Studio requires the desktop Tauri runtime.");
+  }
+  return await invoke<LbTextAssetContent>("lb_get_text_asset_content", { pathId });
+}
+
+export async function lbStageTextAsset(pathId: string, text: string): Promise<number> {
+  if (!isTauri()) {
+    throw new Error("LB Studio requires the desktop Tauri runtime.");
+  }
+  return await invoke<number>("lb_stage_text_asset", { pathId, text });
+}
+
+export async function lbStageTextAssetFile(pathId: string, filePath: string): Promise<number> {
+  if (!isTauri()) {
+    throw new Error("LB Studio requires the desktop Tauri runtime.");
+  }
+  return await invoke<number>("lb_stage_text_asset_file", { pathId, filePath });
+}
+
+export async function lbRevertTextAsset(pathId: string): Promise<void> {
+  if (!isTauri()) {
+    throw new Error("LB Studio requires the desktop Tauri runtime.");
+  }
+  await invoke("lb_revert_text_asset", { pathId });
+}
+
+export async function lbExportTextAsset(pathId: string, outPath: string): Promise<void> {
+  if (!isTauri()) {
+    throw new Error("LB Studio requires the desktop Tauri runtime.");
+  }
+  await invoke("lb_export_text_asset", { pathId, outPath });
+}
+
+export async function lbStageSkelEdits(
+  pathId: string,
+  edits: Array<[number, number]>
+): Promise<number> {
+  if (!isTauri()) {
+    throw new Error("LB Studio requires the desktop Tauri runtime.");
+  }
+  return await invoke<number>("lb_stage_skel_edits", { pathId, edits });
 }
 
 export async function lbExportPng(

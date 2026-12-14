@@ -336,18 +336,48 @@ pub fn encode_rgba32_from_image(orig_obj: &[u8], img: &RgbaImage) -> Result<Vec<
     Ok(out)
 }
 
+fn encode_text_asset(orig_slice: &[u8], new_bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let name_len = read_i32_le(orig_slice, &mut 0)?;
+    if name_len < 0 {
+        return Err("Invalid TextAsset name length".to_string());
+    }
+    let name_end = 4usize
+        .checked_add(((name_len as usize) + 3) & !3)
+        .ok_or_else(|| "TextAsset name overflow".to_string())?;
+    let name_hdr = orig_slice
+        .get(0..name_end)
+        .ok_or_else(|| "TextAsset header truncated".to_string())?;
+    let mut out = Vec::with_capacity(name_end + 4 + ((new_bytes.len() + 3) & !3));
+    out.extend_from_slice(name_hdr);
+    out.extend_from_slice(&(new_bytes.len() as i32).to_le_bytes());
+    out.extend_from_slice(new_bytes);
+    while !out.len().is_multiple_of(4) {
+        out.push(0);
+    }
+    Ok(out)
+}
+
 pub fn patch_serialized_file_with_images(
     sf_data: &[u8],
     replacements: &HashMap<i64, RgbaImage>,
     fallback_engine_version: &str,
 ) -> Result<(Vec<u8>, usize), String> {
-    patch_serialized_file(sf_data, replacements, &HashSet::new(), fallback_engine_version)
+    patch_serialized_file(
+        sf_data,
+        replacements,
+        &HashSet::new(),
+        &HashMap::new(),
+        &HashMap::new(),
+        fallback_engine_version,
+    )
 }
 
 pub fn patch_serialized_file(
     sf_data: &[u8],
     replacements: &HashMap<i64, RgbaImage>,
     deleted_meshes: &HashSet<i64>,
+    byte_patches: &HashMap<i64, Vec<(usize, Vec<u8>)>>,
+    text_replacements: &HashMap<i64, Vec<u8>>,
     fallback_engine_version: &str,
 ) -> Result<(Vec<u8>, usize), String> {
     if sf_data.len() < 48 {
@@ -550,6 +580,28 @@ pub fn patch_serialized_file(
         } else if obj.class_id == CLASS_ID_TEXT_ASSET && deleted_meshes.contains(&obj.path_id) {
             replaced_count += 1;
             encode_empty_ezfastbin(orig_slice)?
+        } else if obj.class_id == CLASS_ID_TEXT_ASSET {
+            if let Some(new_bytes) = text_replacements.get(&obj.path_id) {
+                replaced_count += 1;
+                encode_text_asset(orig_slice, new_bytes)?
+            } else {
+                orig_slice.to_vec()
+            }
+        } else if let Some(patches) = byte_patches.get(&obj.path_id) {
+            let mut buf = orig_slice.to_vec();
+            let mut applied = false;
+            for (off, bytes) in patches {
+                if let Some(end) = off.checked_add(bytes.len()) {
+                    if end <= buf.len() {
+                        buf[*off..end].copy_from_slice(bytes);
+                        applied = true;
+                    }
+                }
+            }
+            if applied {
+                replaced_count += 1;
+            }
+            buf
         } else {
             orig_slice.to_vec()
         };
@@ -675,7 +727,14 @@ pub fn repack_lb_with_images(
     output_lb: &Path,
     replacements: &HashMap<i64, RgbaImage>,
 ) -> Result<(usize, usize), String> {
-    repack_lb_with_edits(input_lb, output_lb, replacements, &HashSet::new())
+    repack_lb_with_edits(
+        input_lb,
+        output_lb,
+        replacements,
+        &HashSet::new(),
+        &HashMap::new(),
+        &HashMap::new(),
+    )
 }
 
 pub fn repack_lb_with_edits(
@@ -683,6 +742,8 @@ pub fn repack_lb_with_edits(
     output_lb: &Path,
     replacements: &HashMap<i64, RgbaImage>,
     deleted_meshes: &HashSet<i64>,
+    byte_patches: &HashMap<i64, Vec<(usize, Vec<u8>)>>,
+    text_replacements: &HashMap<i64, Vec<u8>>,
 ) -> Result<(usize, usize), String> {
     let buf = fs::read(input_lb)
         .map_err(|e| format!("Failed to read {}: {e}", input_lb.display()))?;
@@ -728,6 +789,8 @@ pub fn repack_lb_with_edits(
                         slice,
                         replacements,
                         deleted_meshes,
+                        byte_patches,
+                        text_replacements,
                         &bundle.header.engine_version,
                     )?;
                     bundle_replaced += count;

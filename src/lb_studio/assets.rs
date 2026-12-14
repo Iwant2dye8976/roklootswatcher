@@ -7,6 +7,7 @@ use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::{ImageBuffer, RgbaImage};
 use rayon::prelude::*;
 
+const CLASS_ID_MATERIAL: i32 = 21;
 const CLASS_ID_TEXTURE2D: i32 = 28;
 const CLASS_ID_MESH: i32 = 43;
 const CLASS_ID_TEXT_ASSET: i32 = 49;
@@ -582,11 +583,204 @@ fn bgra_u32_to_rgba(src: &[u32], dst: &mut [u8]) {
     }
 }
 
+struct SpriteMeshRaw {
+    pos_verts: Option<Vec<(f32, f32)>>,
+    uv_verts: Option<Vec<(f32, f32)>>,
+    tris: Vec<[usize; 3]>,
+    uv_transform: Option<(f32, f32, f32, f32)>,
+}
+
 struct SpriteInfo {
     name: String,
     rect: (f32, f32, f32, f32),
     render_data_key: Option<[u8; 24]>,
     texture_path_id: i64,
+    mesh: Option<SpriteMeshRaw>,
+}
+
+fn parse_sprite_render_mesh(
+    r: &mut BinReader,
+    big_endian: bool,
+    unity_ver: (u32, u32, u32),
+) -> Option<SpriteMeshRaw> {
+    if unity_ver >= (5, 2, 0) {
+        let _alpha_tex = r.read_bytes(12)?;
+    }
+    if unity_ver >= (2019, 1, 0) {
+        let sec_count = r.read_i32()?.max(0) as usize;
+        if sec_count > 1024 {
+            return None;
+        }
+        for _ in 0..sec_count {
+            let _ = r.read_bytes(12)?;
+            let _ = r.read_aligned_string()?;
+        }
+    }
+
+    // m_SubMeshes
+    let sub_count = r.read_i32()?.max(0) as usize;
+    if sub_count > 10_000 {
+        return None;
+    }
+    struct SubMeshRange {
+        first_byte: u32,
+        index_count: u32,
+        topology: i32,
+    }
+    let mut sub_meshes = Vec::with_capacity(sub_count);
+    for _ in 0..sub_count {
+        let first_byte = r.read_u32()?;
+        let index_count = r.read_u32()?;
+        let topology = r.read_i32()?;
+        if unity_ver >= (2017, 3, 0) {
+            let _ = r.read_u32()?; // baseVertex
+        }
+        let _ = r.read_u32()?; // firstVertex
+        let _ = r.read_u32()?; // vertexCount
+        let _ = r.read_bytes(24)?; // localAABB
+        sub_meshes.push(SubMeshRange {
+            first_byte,
+            index_count,
+            topology,
+        });
+    }
+
+    // m_IndexBuffer
+    let ib_len = r.read_i32()?.max(0) as usize;
+    let index_bytes = r.read_bytes(ib_len)?;
+    r.align4();
+
+    // m_VertexData
+    if unity_ver < (2018, 2, 0) {
+        let _current_channels = r.read_u32()?;
+    }
+    let vertex_count = r.read_u32()? as usize;
+    let ch_count = r.read_i32()?.max(0) as usize;
+    if ch_count > 64 {
+        return None;
+    }
+    let mut channels = Vec::with_capacity(ch_count);
+    for _ in 0..ch_count {
+        let stream = r.read_u8()?;
+        let offset = r.read_u8()?;
+        let format = r.read_u8()?;
+        let dimension = r.read_u8()? & 0x0F;
+        channels.push((stream, offset, format, dimension));
+    }
+    let vdata_len = r.read_i32()?.max(0) as usize;
+    let vdata = r.read_bytes(vdata_len)?;
+    r.align4();
+
+    // m_Bindpose + textureRect + textureRectOffset + atlasRectOffset + settingsRaw + uvTransform
+    let mut uv_transform = None;
+    if unity_ver >= (2018, 1, 0) {
+        if let Some(bp_cnt) = r.read_i32() {
+            let bp_cnt = bp_cnt.max(0) as usize;
+            if r.read_bytes(bp_cnt.saturating_mul(64)).is_some()
+                && r.read_bytes(16).is_some() // textureRect
+                && r.read_bytes(8).is_some() // textureRectOffset
+                && (unity_ver < (2017, 2, 0) || r.read_bytes(8).is_some()) // atlasRectOffset
+                && r.read_u32().is_some() // settingsRaw
+            {
+                if let (Some(ux), Some(uy), Some(uz), Some(uw)) =
+                    (r.read_f32(), r.read_f32(), r.read_f32(), r.read_f32())
+                {
+                    uv_transform = Some((ux, uy, uz, uw));
+                }
+            }
+        }
+    }
+
+    if vertex_count == 0 || vdata.is_empty() || index_bytes.is_empty() || sub_meshes.is_empty() {
+        return None;
+    }
+
+    let max_stream = channels
+        .iter()
+        .filter(|c| c.3 > 0)
+        .map(|c| c.0 as usize)
+        .max()
+        .unwrap_or(0);
+    let mut stream_stride = vec![0usize; max_stream + 1];
+    for &(stream, offset, fmt, dim) in &channels {
+        if dim > 0 {
+            let end = offset as usize + (dim as usize) * channel_elem_size(fmt);
+            let s = stream as usize;
+            if end > stream_stride[s] {
+                stream_stride[s] = end;
+            }
+        }
+    }
+    let mut stream_base = vec![0usize; max_stream + 1];
+    let mut cur = 0usize;
+    for s in 0..=max_stream {
+        stream_base[s] = cur;
+        cur += (stream_stride[s] * vertex_count + 15) & !15;
+    }
+
+    let read_vec2_channel = |ch: (u8, u8, u8, u8)| -> Option<Vec<(f32, f32)>> {
+        if ch.3 < 2 {
+            return None;
+        }
+        let s = ch.0 as usize;
+        let stride = *stream_stride.get(s)?;
+        let base = *stream_base.get(s)?;
+        let es = channel_elem_size(ch.2);
+        if es == 0 {
+            return None;
+        }
+        let mut out = Vec::with_capacity(vertex_count);
+        for v in 0..vertex_count {
+            let off = base + v * stride + ch.1 as usize;
+            let x = read_channel_f32(vdata, off, ch.2, big_endian)?;
+            let y = read_channel_f32(vdata, off + es, ch.2, big_endian)?;
+            out.push((x, y));
+        }
+        Some(out)
+    };
+
+    let pos_verts = channels.first().copied().and_then(read_vec2_channel);
+    let uv_verts = channels.get(4).copied().and_then(read_vec2_channel);
+    if pos_verts.is_none() && uv_verts.is_none() {
+        return None;
+    }
+
+    let read_u16_idx = |byte_off: usize| -> Option<usize> {
+        let b: [u8; 2] = index_bytes.get(byte_off..byte_off + 2)?.try_into().ok()?;
+        Some(if big_endian { u16::from_be_bytes(b) } else { u16::from_le_bytes(b) } as usize)
+    };
+
+    let mut tris = Vec::new();
+    for sm in &sub_meshes {
+        if sm.topology != 0 {
+            continue;
+        }
+        let start = sm.first_byte as usize;
+        let count = sm.index_count as usize;
+        let mut t = 0usize;
+        while t + 2 < count {
+            let i0 = read_u16_idx(start + t * 2);
+            let i1 = read_u16_idx(start + (t + 1) * 2);
+            let i2 = read_u16_idx(start + (t + 2) * 2);
+            if let (Some(a), Some(b), Some(c)) = (i0, i1, i2) {
+                if a < vertex_count && b < vertex_count && c < vertex_count {
+                    tris.push([a, b, c]);
+                }
+            }
+            t += 3;
+        }
+    }
+
+    if tris.is_empty() {
+        return None;
+    }
+
+    Some(SpriteMeshRaw {
+        pos_verts,
+        uv_verts,
+        tris,
+        uv_transform,
+    })
 }
 
 fn parse_sprite(
@@ -626,15 +820,18 @@ fn parse_sprite(
     }
     let _ = r.read_i32()?;
     let tex_path_id = r.read_i64()?;
+    let mesh = parse_sprite_render_mesh(&mut r, big_endian, unity_ver);
     Some(SpriteInfo {
         name,
         rect: (rx, ry, rw, rh),
         render_data_key,
         texture_path_id: tex_path_id,
+        mesh,
     })
 }
 
-type SpriteAtlasMap = HashMap<[u8; 24], (i64, (f32, f32, f32, f32))>;
+type SpriteAtlasEntry = (i64, (f32, f32, f32, f32), (f32, f32, f32, f32));
+type SpriteAtlasMap = HashMap<[u8; 24], SpriteAtlasEntry>;
 
 fn parse_sprite_atlas(
     obj_data: &[u8],
@@ -665,7 +862,10 @@ fn parse_sprite_atlas(
         if unity_ver >= (2017, 2, 0) {
             r.read_bytes(8)?;
         }
-        r.read_bytes(16)?;
+        let ux = r.read_f32()?;
+        let uy = r.read_f32()?;
+        let uz = r.read_f32()?;
+        let uw = r.read_f32()?;
         let _ = r.read_f32()?;
         let _ = r.read_u32()?;
         if unity_ver >= (2020, 2, 0) {
@@ -675,7 +875,7 @@ fn parse_sprite_atlas(
                 r.read_aligned_string()?;
             }
         }
-        map.insert(key, (tex_path_id, (rx, ry, rw, rh)));
+        map.insert(key, (tex_path_id, (rx, ry, rw, rh), (ux, uy, uz, uw)));
     }
     Some(map)
 }
@@ -1198,6 +1398,479 @@ pub struct DecodedSprite {
     pub y: u32,
     pub width: u32,
     pub height: u32,
+    pub mesh_triangles: Option<Vec<[(f32, f32); 3]>>,
+}
+
+fn build_sprite_local_triangles(
+    mesh: Option<&SpriteMeshRaw>,
+    atlas_uvt: Option<(f32, f32, f32, f32)>,
+    x: u32,
+    y: u32,
+    tw: u32,
+    th: u32,
+) -> Option<Vec<[(f32, f32); 3]>> {
+    let m = mesh?;
+    let uvt = atlas_uvt.or(m.uv_transform);
+    let local_verts: Vec<(f32, f32)> = if let (Some(pos), Some((ux, uy, uz, uw))) =
+        (&m.pos_verts, uvt)
+    {
+        if ux.abs() > 1e-6 && uz.abs() > 1e-6 {
+            pos.iter()
+                .map(|&(px, py)| {
+                    let ax = px * ux + uy;
+                    let ay_unity = py * uz + uw;
+                    (ax - x as f32, (th as f32 - ay_unity) - y as f32)
+                })
+                .collect()
+        } else {
+            let uv = m.uv_verts.as_ref()?;
+            uv.iter()
+                .map(|&(u, v)| {
+                    (
+                        u * tw as f32 - x as f32,
+                        (th as f32 - v * th as f32) - y as f32,
+                    )
+                })
+                .collect()
+        }
+    } else {
+        let uv = m.uv_verts.as_ref()?;
+        uv.iter()
+            .map(|&(u, v)| {
+                (
+                    u * tw as f32 - x as f32,
+                    (th as f32 - v * th as f32) - y as f32,
+                )
+            })
+            .collect()
+    };
+
+    let out: Vec<[(f32, f32); 3]> = m
+        .tris
+        .iter()
+        .filter_map(|&[a, b, c]| {
+            let va = *local_verts.get(a)?;
+            let vb = *local_verts.get(b)?;
+            let vc = *local_verts.get(c)?;
+            Some([va, vb, vc])
+        })
+        .collect();
+    (!out.is_empty()).then_some(out)
+}
+
+/// Crops a sprite rectangle from an atlas and, when tight polygon mesh triangles are provided,
+/// masks out pixels outside the sprite's mesh so overlapping neighboring sprites are excluded.
+pub fn crop_sprite_rgba(
+    atlas: &RgbaImage,
+    x: u32,
+    y: u32,
+    cw: u32,
+    ch: u32,
+    mesh_triangles: Option<&[[(f32, f32); 3]]>,
+) -> Option<RgbaImage> {
+    let mut out = crop_rgba_fast(atlas, x, y, cw, ch)?;
+    let Some(tris) = mesh_triangles.filter(|t| !t.is_empty()) else {
+        return Some(out);
+    };
+
+    let w = cw as usize;
+    let h = ch as usize;
+    let mut mask = vec![false; w * h];
+    let mut any_hit = false;
+
+    for &[(x0, y0), (x1, y1), (x2, y2)] in tris {
+        let area = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
+        if area.abs() < 1e-6 {
+            continue;
+        }
+        let min_x = x0.min(x1).min(x2).floor().max(0.0) as usize;
+        let max_x = (x0.max(x1).max(x2).ceil() as usize).min(w.saturating_sub(1));
+        let min_y = y0.min(y1).min(y2).floor().max(0.0) as usize;
+        let max_y = (y0.max(y1).max(y2).ceil() as usize).min(h.saturating_sub(1));
+        if min_x > max_x || min_y > max_y {
+            continue;
+        }
+        let sign = if area > 0.0 { 1.0_f32 } else { -1.0_f32 };
+        let eps = -1e-3 * area.abs();
+        for py in min_y..=max_y {
+            let cy = py as f32 + 0.5;
+            let row = py * w;
+            for px in min_x..=max_x {
+                if mask[row + px] {
+                    continue;
+                }
+                let cx = px as f32 + 0.5;
+                let e0 = ((x1 - x0) * (cy - y0) - (y1 - y0) * (cx - x0)) * sign;
+                let e1 = ((x2 - x1) * (cy - y1) - (y2 - y1) * (cx - x1)) * sign;
+                let e2 = ((x0 - x2) * (cy - y2) - (y0 - y2) * (cx - x2)) * sign;
+                if e0 >= eps && e1 >= eps && e2 >= eps {
+                    mask[row + px] = true;
+                    any_hit = true;
+                }
+            }
+        }
+    }
+
+    if any_hit {
+        let raw = out.as_mut();
+        for (i, &keep) in mask.iter().enumerate() {
+            if !keep {
+                let off = i * 4;
+                raw[off..off + 4].copy_from_slice(&[0, 0, 0, 0]);
+            }
+        }
+    }
+
+    Some(out)
+}
+
+/// Detects connected opaque islands (`alpha > alpha_threshold`) in an RGBA image,
+/// returning bounding rects `(x, y, width, height)` sorted top-to-bottom, left-to-right.
+pub fn detect_alpha_islands(
+    img: &RgbaImage,
+    alpha_threshold: u8,
+    min_pixels: usize,
+    max_islands: usize,
+) -> Vec<(u32, u32, u32, u32)> {
+    let w = img.width() as usize;
+    let h = img.height() as usize;
+    if w == 0 || h == 0 {
+        return Vec::new();
+    }
+    let raw = img.as_raw();
+    let mut visited = vec![false; w * h];
+    let mut queue: Vec<(usize, usize)> = Vec::new();
+    let mut boxes: Vec<(u32, u32, u32, u32)> = Vec::new();
+
+    for sy in 0..h {
+        for sx in 0..w {
+            let start_idx = sy * w + sx;
+            if visited[start_idx] || raw[start_idx * 4 + 3] <= alpha_threshold {
+                continue;
+            }
+            visited[start_idx] = true;
+            queue.clear();
+            queue.push((sx, sy));
+            let mut head = 0usize;
+            let (mut x0, mut x1) = (sx, sx);
+            let (mut y0, mut y1) = (sy, sy);
+            let mut count = 0usize;
+
+            while head < queue.len() {
+                let (cx, cy) = queue[head];
+                head += 1;
+                count += 1;
+                if cx < x0 {
+                    x0 = cx;
+                }
+                if cx > x1 {
+                    x1 = cx;
+                }
+                if cy < y0 {
+                    y0 = cy;
+                }
+                if cy > y1 {
+                    y1 = cy;
+                }
+
+                let min_ny = cy.saturating_sub(1);
+                let max_ny = (cy + 1).min(h - 1);
+                let min_nx = cx.saturating_sub(1);
+                let max_nx = (cx + 1).min(w - 1);
+                for ny in min_ny..=max_ny {
+                    let row = ny * w;
+                    for nx in min_nx..=max_nx {
+                        let nidx = row + nx;
+                        if !visited[nidx] && raw[nidx * 4 + 3] > alpha_threshold {
+                            visited[nidx] = true;
+                            queue.push((nx, ny));
+                        }
+                    }
+                }
+            }
+
+            if count >= min_pixels {
+                boxes.push((x0 as u32, y0 as u32, (x1 - x0 + 1) as u32, (y1 - y0 + 1) as u32));
+                if boxes.len() > max_islands {
+                    return Vec::new();
+                }
+            }
+        }
+    }
+
+    boxes.sort_by_key(|&(x, y, _, _)| (y, x));
+    boxes
+}
+
+/// Divides `(width, height)` into a uniform `cols × rows` grid of `(x, y, width, height)` rects.
+pub fn generate_grid_rects(
+    width: u32,
+    height: u32,
+    cols: u32,
+    rows: u32,
+) -> Vec<(u32, u32, u32, u32)> {
+    if width == 0 || height == 0 || cols == 0 || rows == 0 {
+        return Vec::new();
+    }
+    let cols = cols.min(width);
+    let rows = rows.min(height);
+    let mut rects = Vec::with_capacity((cols * rows) as usize);
+    for r in 0..rows {
+        let y0 = (r * height) / rows;
+        let y1 = ((r + 1) * height) / rows;
+        let ch = y1.saturating_sub(y0);
+        if ch == 0 {
+            continue;
+        }
+        for c in 0..cols {
+            let x0 = (c * width) / cols;
+            let x1 = ((c + 1) * width) / cols;
+            let cw = x1.saturating_sub(x0);
+            if cw > 0 {
+                rects.push((x0, y0, cw, ch));
+            }
+        }
+    }
+    rects
+}
+
+#[derive(Debug, Clone)]
+pub struct MaterialProp {
+    pub name: String,
+    pub kind: String,
+    pub offset: usize,
+    pub values: Vec<f32>,
+}
+
+#[derive(Debug, Clone)]
+pub struct DecodedMaterial {
+    pub path_id: i64,
+    pub name: String,
+    pub big_endian: bool,
+    pub texture_path_id: Option<String>,
+    pub props: Vec<MaterialProp>,
+}
+
+fn decode_material(
+    path_id: i64,
+    obj_data: &[u8],
+    big_endian: bool,
+    unity_ver: (u32, u32, u32),
+) -> Option<DecodedMaterial> {
+    let mut r = BinReader::new(obj_data, big_endian);
+    let name = r.read_aligned_string()?;
+    let _shader = r.read_bytes(12)?; // PPtr<Shader>
+
+    if unity_ver >= (2021, 2, 0) {
+        let valid_cnt = r.read_i32()?.max(0) as usize;
+        if valid_cnt > 4096 {
+            return None;
+        }
+        for _ in 0..valid_cnt {
+            r.read_aligned_string()?;
+        }
+        let invalid_cnt = r.read_i32()?.max(0) as usize;
+        if invalid_cnt > 4096 {
+            return None;
+        }
+        for _ in 0..invalid_cnt {
+            r.read_aligned_string()?;
+        }
+    } else if unity_ver >= (4, 1, 0) {
+        let _ = r.read_aligned_string()?; // m_ShaderKeywords
+    }
+
+    if unity_ver >= (5, 0, 0) {
+        let _lightmap_flags = r.read_u32()?;
+    }
+    if unity_ver >= (5, 6, 0) {
+        let _instancing = r.read_bool()?;
+    }
+    if unity_ver >= (5, 6, 2) {
+        let _double_sided_gi = r.read_bool()?;
+    }
+    r.align4();
+    if unity_ver >= (4, 3, 0) {
+        let _render_queue = r.read_i32()?;
+    }
+    if unity_ver >= (5, 1, 0) {
+        let tag_cnt = r.read_i32()?.max(0) as usize;
+        if tag_cnt > 4096 {
+            return None;
+        }
+        for _ in 0..tag_cnt {
+            r.read_aligned_string()?;
+            r.read_aligned_string()?;
+        }
+    }
+    if unity_ver >= (5, 6, 0) {
+        let pass_cnt = r.read_i32()?.max(0) as usize;
+        if pass_cnt > 4096 {
+            return None;
+        }
+        for _ in 0..pass_cnt {
+            r.read_aligned_string()?;
+        }
+    }
+
+    let mut props = Vec::new();
+    let mut main_tex_id: Option<String> = None;
+    let mut fallback_tex_id: Option<String> = None;
+    // m_SavedProperties.m_TexEnvs
+    let tex_cnt = r.read_i32()?.max(0) as usize;
+    if tex_cnt > 4096 {
+        return None;
+    }
+    for _ in 0..tex_cnt {
+        let prop_name = r.read_aligned_string()?;
+        let file_id = r.read_i32()?;
+        let tex_pid = r.read_i64()?;
+        if file_id == 0 && tex_pid != 0 {
+            if prop_name == "_MainTex" {
+                main_tex_id = Some(tex_pid.to_string());
+            } else if fallback_tex_id.is_none() {
+                fallback_tex_id = Some(tex_pid.to_string());
+            }
+        }
+        let scale_off = r.pos;
+        let sx = r.read_f32()?;
+        let sy = r.read_f32()?;
+        let offset_off = r.pos;
+        let ox = r.read_f32()?;
+        let oy = r.read_f32()?;
+        props.push(MaterialProp {
+            name: format!("{prop_name} (Scale)"),
+            kind: "tex_scale".to_string(),
+            offset: scale_off,
+            values: vec![sx, sy],
+        });
+        props.push(MaterialProp {
+            name: format!("{prop_name} (Offset)"),
+            kind: "tex_offset".to_string(),
+            offset: offset_off,
+            values: vec![ox, oy],
+        });
+    }
+
+    // m_SavedProperties.m_Ints (Unity >= 2021.1)
+    if unity_ver >= (2021, 1, 0) {
+        let int_cnt = r.read_i32()?.max(0) as usize;
+        if int_cnt > 4096 {
+            return None;
+        }
+        for _ in 0..int_cnt {
+            let _ = r.read_aligned_string()?;
+            let _ = r.read_i32()?;
+        }
+    }
+
+    // m_SavedProperties.m_Floats
+    let float_cnt = r.read_i32()?.max(0) as usize;
+    if float_cnt > 4096 {
+        return None;
+    }
+    for _ in 0..float_cnt {
+        let prop_name = r.read_aligned_string()?;
+        let off = r.pos;
+        let val = r.read_f32()?;
+        props.push(MaterialProp {
+            name: prop_name,
+            kind: "float".to_string(),
+            offset: off,
+            values: vec![val],
+        });
+    }
+
+    // m_SavedProperties.m_Colors
+    let color_cnt = r.read_i32()?.max(0) as usize;
+    if color_cnt > 4096 {
+        return None;
+    }
+    for _ in 0..color_cnt {
+        let prop_name = r.read_aligned_string()?;
+        let off = r.pos;
+        let cr = r.read_f32()?;
+        let cg = r.read_f32()?;
+        let cb = r.read_f32()?;
+        let ca = r.read_f32()?;
+        props.push(MaterialProp {
+            name: prop_name,
+            kind: "color".to_string(),
+            offset: off,
+            values: vec![cr, cg, cb, ca],
+        });
+    }
+
+    Some(DecodedMaterial {
+        path_id,
+        name,
+        big_endian,
+        texture_path_id: main_tex_id.or(fallback_tex_id),
+        props,
+    })
+}
+
+pub fn inspect_materials_bytes(data: &[u8], fallback_version: &str) -> Vec<DecodedMaterial> {
+    let Some(sf) = parse_serialized_file(data, fallback_version) else {
+        return Vec::new();
+    };
+    let unity_ver = parse_unity_version(&sf.unity_version);
+    sf.objects
+        .iter()
+        .filter(|o| o.class_id == CLASS_ID_MATERIAL)
+        .filter_map(|obj| {
+            let slice = sf.data.get(obj.byte_start..obj.byte_start + obj.byte_size)?;
+            decode_material(obj.path_id, slice, sf.big_endian, unity_ver)
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone)]
+pub struct DecodedTextAsset {
+    pub path_id: i64,
+    pub name: String,
+    pub bytes: Vec<u8>,
+    pub is_text: bool,
+}
+
+fn decode_text_asset(
+    path_id: i64,
+    obj_data: &[u8],
+    big_endian: bool,
+) -> Option<DecodedTextAsset> {
+    let mut r = BinReader::new(obj_data, big_endian);
+    let name = r.read_aligned_string()?;
+    let len = r.read_i32()?;
+    if !(0..=64_000_000).contains(&len) {
+        return None;
+    }
+    let bytes = r.read_bytes(len as usize)?;
+    // Skip EZFB binary meshes (handled by 3D Models tab)
+    if bytes.starts_with(b"EZFB") {
+        return None;
+    }
+    let is_text = !name.to_ascii_lowercase().ends_with(".skel")
+        && std::str::from_utf8(bytes).is_ok();
+    Some(DecodedTextAsset {
+        path_id,
+        name,
+        bytes: bytes.to_vec(),
+        is_text,
+    })
+}
+
+pub fn inspect_text_assets_bytes(data: &[u8], fallback_version: &str) -> Vec<DecodedTextAsset> {
+    let Some(sf) = parse_serialized_file(data, fallback_version) else {
+        return Vec::new();
+    };
+    sf.objects
+        .iter()
+        .filter(|o| o.class_id == CLASS_ID_TEXT_ASSET)
+        .filter_map(|obj| {
+            let slice = sf.data.get(obj.byte_start..obj.byte_start + obj.byte_size)?;
+            decode_text_asset(obj.path_id, slice, sf.big_endian)
+        })
+        .collect()
 }
 
 /// Converts Unity bottom-up sprite rect `(x, y, w, h)` to top-down pixel `(x, y, width, height)`,
@@ -1273,13 +1946,13 @@ pub fn inspect_serialized_bytes(
         let Some(spr) = parse_sprite(slice, sf.big_endian, unity_ver) else {
             continue;
         };
-        let (tex_path_id, rect) = if spr.texture_path_id != 0 {
-            (spr.texture_path_id, spr.rect)
+        let (tex_path_id, rect, atlas_uvt) = if spr.texture_path_id != 0 {
+            (spr.texture_path_id, spr.rect, None)
         } else if let Some(key) = spr.render_data_key {
-            let Some(&entry) = atlas_map.get(&key) else {
+            let Some(&(tid, r, uvt)) = atlas_map.get(&key) else {
                 continue;
             };
-            entry
+            (tid, r, Some(uvt))
         } else {
             continue;
         };
@@ -1289,6 +1962,8 @@ pub fn inspect_serialized_bytes(
         let Some((x, y, cw, ch)) = sprite_pixel_rect(rect, tw, th) else {
             continue;
         };
+        let mesh_triangles =
+            build_sprite_local_triangles(spr.mesh.as_ref(), atlas_uvt, x, y, tw, th);
         sprites.push(DecodedSprite {
             path_id: obj.path_id,
             name: spr.name,
@@ -1297,6 +1972,7 @@ pub fn inspect_serialized_bytes(
             y,
             width: cw,
             height: ch,
+            mesh_triangles,
         });
     }
     let meshes: Vec<DecodedMesh> = sf
@@ -1390,17 +2066,33 @@ pub fn extract_serialized_bytes(
             .filter_map(|obj| {
                 let slice = sf.data.get(obj.byte_start..obj.byte_start + obj.byte_size)?;
                 let spr = parse_sprite(slice, sf.big_endian, unity_ver)?;
-                let (tex_path_id, rect) = if spr.texture_path_id != 0 {
-                    (spr.texture_path_id, spr.rect)
+                let (tex_path_id, rect, atlas_uvt) = if spr.texture_path_id != 0 {
+                    (spr.texture_path_id, spr.rect, None)
                 } else {
                     let key = spr.render_data_key?;
-                    *atlas_map.get(&key)?
+                    let &(tid, r, uvt) = atlas_map.get(&key)?;
+                    (tid, r, Some(uvt))
                 };
                 let tex = textures.get(&tex_path_id)?;
                 let (x, y, cw, ch) = sprite_pixel_rect(rect, tex.width(), tex.height())?;
+                let mesh_triangles = build_sprite_local_triangles(
+                    spr.mesh.as_ref(),
+                    atlas_uvt,
+                    x,
+                    y,
+                    tex.width(),
+                    tex.height(),
+                );
                 let safe_name = sanitize_filename(&spr.name);
                 let out = out_dir.join(format!("{safe_name}_{}.png", obj.path_id));
-                let cropped = crop_rgba_fast(tex, x, y, cw, ch)?;
+                let cropped = crop_sprite_rgba(
+                    tex,
+                    x,
+                    y,
+                    cw,
+                    ch,
+                    mesh_triangles.as_deref(),
+                )?;
                 if save_png_if_absent(&cropped, &out) {
                     Some(out)
                 } else {

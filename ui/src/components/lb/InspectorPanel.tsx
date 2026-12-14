@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Download, ImagePlus, RotateCcw, Search, Trash2 } from "lucide-react";
+import { Download, Grid, ImagePlus, RotateCcw, Scan, Search, Trash2 } from "lucide-react";
 import type {
   AppLanguage,
   LbFitMode,
@@ -31,6 +31,14 @@ interface InspectorPanelProps {
   onBatchReplaceSprites: (spriteIds: string[]) => void;
   onBatchDeleteSprites: (spriteIds: string[]) => void;
   onBatchRevertSprites: (spriteIds: string[], textureId: string) => void;
+  onBatchExportSprites: (spriteIds: string[]) => void;
+  onRenameSprite: (spriteId: string, newName: string) => void;
+  onSliceTexture: (
+    textureId: string,
+    mode: "islands" | "grid" | "clear",
+    cols?: number,
+    rows?: number
+  ) => void;
   onExportPng: (kind: "sprite" | "texture", id: string, defaultName: string) => void;
 }
 
@@ -52,12 +60,25 @@ export function InspectorPanel({
   onBatchReplaceSprites,
   onBatchDeleteSprites,
   onBatchRevertSprites,
+  onBatchExportSprites,
+  onRenameSprite,
+  onSliceTexture,
   onExportPng,
 }: InspectorPanelProps) {
   const { t } = useI18n(language);
   const [query, setQuery] = useState("");
   const [stagedOnly, setStagedOnly] = useState(false);
   const [atlasImg, setAtlasImg] = useState<HTMLImageElement | null>(null);
+  const [sliceCols, setSliceCols] = useState(4);
+  const [sliceRows, setSliceRows] = useState(4);
+  const [editingName, setEditingName] = useState("");
+
+  useEffect(() => {
+    setEditingName(selectedSprite?.name ?? "");
+  }, [selectedSprite?.pathId, selectedSprite?.name]);
+
+  const sanitizeFilename = (raw: string) =>
+    raw.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").trim() || "sprite";
 
   useEffect(() => {
     if (!atlasDataUrl) {
@@ -280,6 +301,7 @@ export function InspectorPanel({
                 <option value="contain">{t("lbFitContain")}</option>
                 <option value="cover">{t("lbFitCover")}</option>
                 <option value="strict">{t("lbFitStrict")}</option>
+                <option value="replace">{t("lbFitReplace")}</option>
               </select>
 
               <button
@@ -320,23 +342,60 @@ export function InspectorPanel({
                   </span>
                 </button>
               )}
+
+              <button
+                type="button"
+                onClick={() => onBatchExportSprites(multiSelectedIds)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-binance-card hover:bg-binance-hairline border border-binance-hairline text-binance-body font-medium text-xs transition"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>
+                  {language === "vi"
+                    ? `Xuất PNG (${selectedSpriteIds.size})`
+                    : `Export Selected (${selectedSpriteIds.size})`}
+                </span>
+              </button>
             </div>
           </div>
         ) : activeTarget ? (
           <>
             <div className="flex justify-between items-start gap-2">
-              <div className="min-w-0">
+              <div className="min-w-0 flex-1">
                 <div className="text-[10px] text-binance-muted uppercase tracking-wider font-mono">
                   {activeTarget.kind === "sprite"
                     ? t("lbSelectedSprite")
                     : t("lbSelectedTexture")}
                 </div>
-                <div
-                  title={activeTarget.name}
-                  className="font-semibold text-sm text-binance-body truncate"
-                >
-                  {activeTarget.name}
-                </div>
+                {selectedSprite ? (
+                  <input
+                    type="text"
+                    value={editingName}
+                    onChange={(e) => setEditingName(e.target.value)}
+                    onBlur={() => {
+                      const trimmed = editingName.trim();
+                      if (trimmed && trimmed !== selectedSprite.name) {
+                        onRenameSprite(selectedSprite.pathId, trimmed);
+                      } else {
+                        setEditingName(selectedSprite.name);
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.currentTarget.blur();
+                      }
+                    }}
+                    aria-label="Sprite name"
+                    title="Rename sprite (used for PNG export)"
+                    className="w-full px-1.5 py-0.5 rounded bg-binance-canvas border border-binance-hairline focus:border-binance-yellow focus:outline-none font-semibold text-sm text-binance-body"
+                  />
+                ) : (
+                  <div
+                    title={activeTarget.name}
+                    className="font-semibold text-sm text-binance-body truncate"
+                  >
+                    {activeTarget.name}
+                  </div>
+                )}
                 <div className="font-mono text-[11px] text-binance-muted">
                   {activeTarget.width}×{activeTarget.height} · {activeTarget.coords} · ID{" "}
                   {activeTarget.id}
@@ -415,6 +474,7 @@ export function InspectorPanel({
                 <option value="contain">{t("lbFitContain")}</option>
                 <option value="cover">{t("lbFitCover")}</option>
                 <option value="strict">{t("lbFitStrict")}</option>
+                <option value="replace">{t("lbFitReplace")}</option>
               </select>
 
               <button
@@ -455,7 +515,7 @@ export function InspectorPanel({
                   onExportPng(
                     activeTarget.kind,
                     activeTarget.id,
-                    `${activeTarget.name}_${activeTarget.id}.png`
+                    `${sanitizeFilename(activeTarget.name)}_${sanitizeFilename(activeTarget.id)}.png`
                   )
                 }
                 className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-binance-card hover:bg-binance-hairline border border-binance-hairline text-binance-body font-medium text-xs transition"
@@ -464,6 +524,63 @@ export function InspectorPanel({
                 <span>{t("lbExportPng")}</span>
               </button>
             </div>
+
+            {activeTarget.kind === "texture" && (
+              <div className="flex items-center gap-2 flex-wrap pt-1 border-t border-binance-hairline">
+                <button
+                  type="button"
+                  onClick={() => onSliceTexture(activeTarget.id, "islands")}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-binance-card hover:bg-binance-hairline border border-binance-hairline text-xs text-binance-body transition"
+                  title="Auto-detect opaque island bounding rects"
+                >
+                  <Scan className="w-3.5 h-3.5" />
+                  <span>Auto Islands</span>
+                </button>
+                <div className="inline-flex items-center gap-1 text-xs text-binance-muted">
+                  <input
+                    type="number"
+                    min={1}
+                    max={64}
+                    value={sliceCols}
+                    onChange={(e) =>
+                      setSliceCols(Math.max(1, Math.min(64, Number(e.target.value) || 1)))
+                    }
+                    aria-label="Grid columns"
+                    className="w-12 px-1.5 py-1 rounded bg-binance-canvas border border-binance-hairline text-xs text-binance-body text-center"
+                  />
+                  <span>×</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={64}
+                    value={sliceRows}
+                    onChange={(e) =>
+                      setSliceRows(Math.max(1, Math.min(64, Number(e.target.value) || 1)))
+                    }
+                    aria-label="Grid rows"
+                    className="w-12 px-1.5 py-1 rounded bg-binance-canvas border border-binance-hairline text-xs text-binance-body text-center"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => onSliceTexture(activeTarget.id, "grid", sliceCols, sliceRows)}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-binance-card hover:bg-binance-hairline border border-binance-hairline text-xs text-binance-body transition"
+                    title="Slice texture into a uniform grid"
+                  >
+                    <Grid className="w-3.5 h-3.5" />
+                    <span>Slice Grid</span>
+                  </button>
+                </div>
+                {sprites.some((s) => s.pathId.startsWith("virt:")) && (
+                  <button
+                    type="button"
+                    onClick={() => onSliceTexture(activeTarget.id, "clear")}
+                    className="px-2 py-1 rounded-md bg-binance-card hover:bg-binance-hairline border border-binance-hairline text-xs text-binance-muted hover:text-binance-body transition"
+                  >
+                    Clear Slices
+                  </button>
+                )}
+              </div>
+            )}
           </>
         ) : (
           <div className="text-xs text-binance-muted">{t("lbSelectTargetHint")}</div>
