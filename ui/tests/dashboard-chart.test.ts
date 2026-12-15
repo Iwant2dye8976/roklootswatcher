@@ -28,7 +28,7 @@ before(async () => {
     appType: "custom",
   });
   ({ ResponsiveChartSvg, PvpChartNode, getPvpChartRange } =
-    await server.ssrLoadModule("/src/views/DashboardView.tsx"));
+    await server.ssrLoadModule("/src/features/dashboard/DashboardView.tsx"));
 });
 
 after(async () => {

@@ -208,23 +208,6 @@ export async function updateOverlayConfig(config: Partial<OverlayConfig>): Promi
   await invoke("update_overlay_config", { config });
 }
 
-export async function getCloudStatus(): Promise<CloudStatusDto> {
-  if (!isTauri()) {
-    return {
-      logged_in: false,
-      pending_count: 0,
-      is_syncing: false,
-      is_restoring: false,
-      auto_sync: true,
-      backup_interval_minutes: 30,
-      backup_on_exit: true,
-      stay_login: true,
-      login_in_progress: false,
-    };
-  }
-  return await invoke<CloudStatusDto>("get_cloud_status");
-}
-
 export async function startGoogleLogin(): Promise<void> {
   if (!isTauri()) return;
   await invoke("start_google_login");
@@ -248,11 +231,6 @@ export async function triggerCloudPush(): Promise<void> {
 export async function triggerCloudPull(): Promise<void> {
   if (!isTauri()) return;
   await invoke("trigger_cloud_pull");
-}
-
-export async function setCloudAutoSync(enabled: boolean): Promise<void> {
-  if (!isTauri()) return;
-  await invoke("set_cloud_auto_sync", { enabled });
 }
 
 export async function setCloudConfig(opts: {

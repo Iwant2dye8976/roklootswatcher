@@ -1,35 +1,22 @@
 #![windows_subsystem = "windows"]
 
-mod analyzer;
-mod autostart;
-mod classifier;
-pub mod cloud_sync;
-mod exporters;
-pub mod tauri_app;
-pub mod i18n;
-pub mod lb_studio;
-mod lilith_stream;
-mod loot_catalog;
-mod model;
-pub mod overlay_tracker;
-mod single_instance;
-pub mod updater;
-mod vault;
-mod vault_migrate;
-pub mod watcher;
+use rok_watcher::{
+    analyzer, autostart, classifier, exporters, lilith_stream, loot_catalog, model,
+    single_instance, tauri_app, vault, watcher,
+};
 
 use std::path::PathBuf;
 use std::sync::mpsc::channel;
 use std::sync::Arc;
 use chrono::NaiveDate;
 
-use crate::analyzer::{filter_records_by_date, generate_statistics, parse_date_str};
-use crate::classifier::{classify_mail, extract_motte_details};
-use crate::exporters::export_json;
-use crate::lilith_stream::decode_mail_file_with_header;
-use crate::loot_catalog::LootCatalog;
-use crate::model::{format_num, get_item_converted_display, AppLanguage, FilterMode, SpeedupUnit};
-pub use crate::watcher::{RoKMailWatcher, Watcher};
+use analyzer::{filter_records_by_date, generate_statistics, parse_date_str};
+use classifier::{classify_mail, extract_motte_details};
+use exporters::export_json;
+use lilith_stream::decode_mail_file_with_header;
+use loot_catalog::LootCatalog;
+use model::{format_num, get_item_converted_display, AppLanguage, FilterMode, SpeedupUnit};
+pub use watcher::{RoKMailWatcher, Watcher};
 
 #[cfg(windows)]
 fn attach_parent_console() {
@@ -559,20 +546,20 @@ fn run_cli_mode(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn run_gui_mode(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
-    let _ = crate::autostart::ensure_working_dir_is_exe_dir();
+    let _ = autostart::ensure_working_dir_is_exe_dir();
 
     let allow_multiple = args.iter().any(|a| a == "--multi-instance");
     let start_minimized = args.iter().any(|a| a == "--minimized" || a == "--tray");
 
     let _single_instance = if !allow_multiple {
-        match crate::single_instance::windows::check_or_acquire() {
-            crate::single_instance::windows::CheckResult::AlreadyExists => {
+        match single_instance::windows::check_or_acquire() {
+            single_instance::windows::CheckResult::AlreadyExists => {
                 #[cfg(windows)]
                 attach_parent_console();
                 println!("[-] Ứng dụng ROK Loot Watcher đang chạy sẵn. Đã chuyển tiêu điểm về cửa sổ đang hoạt động.");
                 return Ok(());
             }
-            crate::single_instance::windows::CheckResult::Running(guard) => Some(guard),
+            single_instance::windows::CheckResult::Running(guard) => Some(guard),
         }
     } else {
         None
@@ -586,8 +573,8 @@ fn run_gui_mode(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let catalog = LootCatalog::load_from_candidates(None);
     let (tx_ui, rx_ui) = channel();
 
-    let config = crate::model::AppConfig::load();
-    let initial_mail_dir = config.mail_dir.clone().unwrap_or_else(crate::watcher::detect_default_mail_dir);
+    let config = model::AppConfig::load();
+    let initial_mail_dir = config.mail_dir.clone().unwrap_or_else(watcher::detect_default_mail_dir);
     let initial_mode = config.mode.unwrap_or(FilterMode::AllTargets);
 
     let watcher = Arc::new(RoKMailWatcher::new(
@@ -609,7 +596,7 @@ fn run_gui_mode(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::BattleRecord;
+    use model::BattleRecord;
 
     #[test]
     fn test_vault_init_performance() {
@@ -620,7 +607,7 @@ mod tests {
             return;
         }
         let start = std::time::Instant::now();
-        let vault = crate::vault::MailVault::new(&root_dir);
+        let vault = vault::MailVault::new(&root_dir);
         let elapsed = start.elapsed();
         assert!(elapsed.as_millis() < 1000, "MailVault::init took too long: {:?}", elapsed);
         assert!(vault.total_count() > 0);
@@ -630,7 +617,7 @@ mod tests {
     fn test_cli_dedup_check_with_vault() {
         let temp_dir = std::env::temp_dir().join(format!("rok_test_cli_dedup_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         let _ = std::fs::create_dir_all(&temp_dir);
-        let mut vault = crate::vault::MailVault::new(&temp_dir);
+        let mut vault = vault::MailVault::new(&temp_dir);
         
         let rec = BattleRecord {
             filename: "Persistent.Mail.123456".into(),

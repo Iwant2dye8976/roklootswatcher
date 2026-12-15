@@ -766,7 +766,40 @@ fn test_bench_dashboard_vault_and_sync_hot_paths() {
     }
     println!("[BENCH-REL] zero-clone compute_pvp_and_healing_summaries (5,000): {:?}", t1b.elapsed() / 10);
 
-    // 3. get_sync_counts (called every 2s by cloud monitor)
+    // 3. MailVault::get_records (5,000 rows) + MailVault::new reopen (5,000 rows) + fast-skip scan (5,000 files)
+    let t_get_recs = Instant::now();
+    {
+        let v = watcher.vault.read().unwrap();
+        for _ in 0..5 {
+            let loaded = v.get_records();
+            assert_eq!(loaded.len(), 5_000);
+        }
+    }
+    println!("[BENCH-REL] MailVault::get_records (5,000 rows): {:?}", t_get_recs.elapsed() / 5);
+
+    let t_reopen = Instant::now();
+    {
+        let reopened = crate::vault::MailVault::new(&temp_dir);
+        assert_eq!(reopened.total_count(), 5_000);
+    }
+    println!("[BENCH-REL] MailVault::new reopen (5,000 rows): {:?}", t_reopen.elapsed());
+
+    let fnames: Vec<String> = (0..5_000).map(|i| format!("perf_{}", i)).collect();
+    let clean_main_uids = vec!["uid_1"];
+    let t_fast_skip = Instant::now();
+    {
+        let fast_skip = watcher.vault.read().unwrap().load_fast_skip_index();
+        let mut skipped = 0usize;
+        for fname in &fnames {
+            if fast_skip.should_skip(fname, &clean_main_uids) {
+                skipped += 1;
+            }
+        }
+        assert_eq!(skipped, 5_000);
+    }
+    println!("[BENCH-REL] fast-skip batch index check (5,000 files): {:?}", t_fast_skip.elapsed());
+
+    // 4. get_sync_counts (called every 2s by cloud monitor)
     let t2 = Instant::now();
     {
         let v = watcher.vault.read().unwrap();

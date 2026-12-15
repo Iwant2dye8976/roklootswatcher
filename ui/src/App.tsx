@@ -10,22 +10,22 @@ import { ToastContainer } from "./components/ToastContainer";
 import { ConfirmDialogProvider } from "./components/ConfirmDialog";
 import { UpdateModal } from "./components/UpdateModal";
 
-import { DashboardView } from "./views/DashboardView";
+import { DashboardView } from "./features/dashboard/DashboardView";
 
 const BattlesView = lazy(() =>
-  import("./views/BattlesView").then((m) => ({ default: m.BattlesView }))
+  import("./features/battles/BattlesView").then((m) => ({ default: m.BattlesView }))
 );
 const InventoryView = lazy(() =>
-  import("./views/InventoryView").then((m) => ({ default: m.InventoryView }))
+  import("./features/inventory/InventoryView").then((m) => ({ default: m.InventoryView }))
 );
 const SettingsView = lazy(() =>
-  import("./views/SettingsView").then((m) => ({ default: m.SettingsView }))
+  import("./features/settings/SettingsView").then((m) => ({ default: m.SettingsView }))
 );
 const LbStudioView = lazy(() =>
-  import("./views/LbStudioView").then((m) => ({ default: m.LbStudioView }))
+  import("./features/lb-studio/LbStudioView").then((m) => ({ default: m.LbStudioView }))
 );
 const OverlayView = lazy(() =>
-  import("./views/OverlayView").then((m) => ({ default: m.OverlayView }))
+  import("./features/overlay/OverlayView").then((m) => ({ default: m.OverlayView }))
 );
 
 const ViewLoadingFallback: React.FC = () => (

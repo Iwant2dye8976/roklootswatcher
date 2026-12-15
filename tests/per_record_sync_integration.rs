@@ -1,16 +1,3 @@
-#![allow(dead_code, unused_imports, unused_variables, clippy::all)]
-
-#[path = "../src/model.rs"]
-mod model;
-#[path = "../src/vault_migrate.rs"]
-mod vault_migrate;
-#[path = "../src/lilith_stream.rs"]
-mod lilith_stream;
-#[path = "../src/vault.rs"]
-mod vault;
-#[path = "../src/cloud_sync.rs"]
-mod cloud_sync;
-
 use std::collections::HashMap;
 use std::fs;
 use std::io::{Read, Write};
@@ -18,9 +5,9 @@ use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use model::{BattleRecord, CloudAuthConfig};
-use vault::MailVault;
-use cloud_sync::{spawn_sync_worker, SyncCommand};
+use rok_watcher::cloud_sync::{spawn_sync_worker, SyncCommand};
+use rok_watcher::model::{BattleRecord, CloudAuthConfig};
+use rok_watcher::vault::MailVault;
 
 fn create_test_record(id: usize, base_time: i64) -> BattleRecord {
     BattleRecord {
